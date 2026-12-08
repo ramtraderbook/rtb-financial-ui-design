@@ -16,6 +16,15 @@ def is_link(path):
     return os.path.islink(path) or is_junction(path)
 
 
+def validate_link_targets(paths):
+    paths = [Path(p) for p in paths]
+    directories = {os.path.normcase(os.path.realpath(p)) for p in paths
+                   if not is_link(p) and p.is_dir()}
+    for path in paths:
+        if is_link(path) and os.path.normcase(os.path.realpath(path)) not in directories:
+            raise ValueError('linked skill target is not a recorded directory')
+
+
 def contains_nested_links(path):
     pending = [Path(path)]
     while pending:
@@ -28,6 +37,12 @@ def contains_nested_links(path):
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(child)
     return False
+
+
+def reject_copy_links(directory, names):
+    if is_link(Path(directory)) or any(is_link(Path(directory) / name) for name in names):
+        raise ValueError('nested skill link; manual action required')
+    return []
 
 
 def remove(path):
@@ -71,7 +86,7 @@ def write_lock_entry(skill, entry, defaults_only=False):
             if attempt == 0:
                 continue
             raise ValueError('skills lock changed during recovery')
-        if defaults_only and before is not None and json.loads(before) == data:
+        if before is not None and json.loads(before) == data:
             return
         if before is not None or entry is not None or defaults_only:
             core.atomic_write(path, data)
@@ -79,6 +94,7 @@ def write_lock_entry(skill, entry, defaults_only=False):
 
 
 def create(ident, record, skill=None):
+    validate_link_targets(record.get('paths', []))
     for value in record.get('paths', []):
         path = Path(value)
         if path.is_dir() and contains_nested_links(path):
@@ -95,7 +111,7 @@ def create(ident, record, skill=None):
                            'kind': 'junction' if is_junction(path) else 'symlink'})
         elif path.is_dir():
             key = str(index)
-            shutil.copytree(path, root / key, symlinks=True)
+            shutil.copytree(path, root / key, symlinks=True, ignore=reject_copy_links)
             copies.append({'key': key, 'path': str(path), 'hash': core.folder_hash(path)})
     real_paths = {str(Path(item['path']).resolve()) for item in copies if 'key' in item}
     if any(item.get('target') not in real_paths for item in copies if 'target' in item):
@@ -185,7 +201,7 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None, result_info=No
                     raise ValueError('backup copy missing')
                 if contains_nested_links(source):
                     raise ValueError('nested backup link; manual action required')
-                shutil.copytree(source, temporary, symlinks=True)
+                shutil.copytree(source, temporary, symlinks=True, ignore=reject_copy_links)
                 if not isinstance(item.get('hash'), str) or core.folder_hash(temporary) != item['hash']:
                     raise ValueError('backup copy hash mismatch')
         for path, temporary, old in prepared:

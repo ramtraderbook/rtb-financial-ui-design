@@ -7,8 +7,10 @@ A global `npx skills update` will not update design-owned dependencies installed
 
 For an unreviewed revision, update writes the complete skill-folder diff to the reported review path and prints the diffstat and executable/hook warnings. Read the entire diff and review the exact revision before running `rtb-design-deps update ID --approve FULL_SHA`. Approval requires the matching saved diff; it does not replace review.
 
-Failed-install cleanup snapshots destinations immediately before launching the installer and only removes newly appearing canonical content that matches the staged hash, or new links to it. A foreign writer can still create an identical canonical directory after that snapshot; coordinate external installers to avoid this residual race.
+## Known residual risks
 
-Skills-lock recovery re-reads and merges the selected entry and retries once on a detected concurrent change. A different writer can still modify the lock between the final check and atomic replacement; coordinate external writers when possible. If the lock is unreadable, backup and restore leave it unchanged and warn that manual repair is required.
+- Foreign concurrent writers (such as the skills CLI or `rtb-ui-update`) can change the skills lock between the final check and atomic replacement, or create an identical canonical directory after the failed-install cleanup ownership snapshot. Coordinate external writers. Lock recovery retries once on a detected change; an unreadable lock is left unchanged with a manual-repair warning.
+- On Windows, a local process able to swap links inside the user's skill directories between the last check and a filesystem operation can still exploit a time-of-check-to-time-of-use (TOCTOU) window. Discovery roots, installed links and nested links are re-checked before mutations, and links found at copy time are refused; these checks do not fully prevent the race.
+- Executable-bit verification is untested on Windows: `chmod` cannot set the executable bit there.
 
 Review provenance, local modifications, hooks and permissions; respect locks, backups, verification and rollback. Never overwrite local changes or use administrative privileges without authorization. Offline use cached functional installations. State lives under `~/.rtb-financial-ui-design`, configurable with `RTB_UI_DESIGN_HOME`; manifest is `config/dependencies.json`. Python entry is `scripts/rtb_design_deps.py`; optional wrappers are `scripts/rtb-design-deps.cmd` and `.sh`. Availability and live installation are pending T5.

@@ -48,6 +48,13 @@ def update(manifest, args):
             actions.append({'id': ident, 'status': 'report-only'})
             continue
         record = records.get(ident)
+        if record:
+            try:
+                backup.validate_link_targets(record.get('paths', []))
+            except (OSError, ValueError) as error:
+                actions.append({'id': ident, 'status': 'failed: ' + str(error)})
+                failed = True
+                continue
         if not entry['paths']:
             actions.append({'id': ident, 'status': 'not installed'})
             continue
@@ -160,10 +167,12 @@ def update(manifest, args):
                     review_path.write_text(full_diff, encoding='utf-8')
                     actions.append({'id': ident, 'status': 'review required', 'review_path': str(review_path), 'note': note, 'new_agents': new_agents, 'gentle_shell': covered})
                     continue
+                backup.validate_link_targets(paths)
                 before = dict(record, paths=paths)
                 before_hashes = [core.folder_hash(Path(p)) for p in paths]
                 stamp = backup.create(ident, before, dep['skill'])
                 cmd[cmd.index('<staged checkout>')] = str(repo)
+                backup.validate_link_targets(paths)
                 mutation_started = True
                 result = core.run(cmd, timeout=180, telemetry=True)
                 if not result or result.returncode or not all(mutate.verify(Path(p), dep['skill']) for p in paths):
