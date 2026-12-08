@@ -1,0 +1,101 @@
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from . import core
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Inspect RTB design dependencies')
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--json', action='store_true')
+    common.add_argument('--offline', action='store_true')
+    common.add_argument('--max-age', type=int, default=360)
+    common.add_argument('--dry-run', action='store_true')
+    common.add_argument('--project')
+    sub = parser.add_subparsers(dest='operation', required=True)
+    for name in ('status', 'doctor', 'check', 'discover', 'install', 'update', 'rollback'):
+        p = sub.add_parser(name, parents=[common])
+        if name == 'discover':
+            p.add_argument('query')
+    args = parser.parse_args()
+    if args.operation in ('install', 'update', 'rollback'):
+        print('not implemented in this unit')
+        return 2
+    manifest = core.load(core.MANIFEST, {})
+    if not manifest.get('dependencies'):
+        print('Invalid dependency manifest', file=sys.stderr)
+        return 2
+    entries = core.inventory(manifest, args.project)
+    missing = any(e['state'] == 'missing' for e in entries)
+    design_missing = any(d['owner'] == 'rtb-financial-ui-design' and d['priority'] == 'base' and e['state'] == 'missing' for d, e in zip(manifest['dependencies'], entries))
+    warnings = [e['id'] for d, e in zip(manifest['dependencies'], entries) if d['owner'] == 'rtb-financial-ui-audit' and d['priority'] == 'base' and e['state'] in ('shared-audit', 'not-configured')]
+    output = {'dependencies': entries}
+    exit_code = 0
+    if args.operation == 'status':
+        exit_code = int(missing)
+    elif args.operation == 'check':
+        output['dependencies'] = core.check(manifest, entries, args.offline, args.max_age)
+    elif args.operation == 'doctor':
+        versions = {}
+        for name in ('python', 'git', 'node', 'npx'):
+            if args.offline and name == 'npx':
+                versions[name] = None
+                continue
+            cmd = [sys.executable if name == 'python' else name, '--version']
+            result = core.run(cmd)
+            versions[name] = result.stdout.strip() if result and result.returncode == 0 else None
+        skills = None if args.offline else core.run(core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['--version'], timeout=20, telemetry=True)
+        output.update(versions=versions, skills_cli_reachable=None if args.offline else bool(skills and skills.returncode == 0),
+                      agents={name: (core.HOME / path).exists() for name, path in {'claude-code': '.claude', 'codex': '.codex', 'pi': '.pi', 'gentle-shell': '.gentle-shell/agent', 'agents': '.agents'}.items()},
+                      self_discoverable={agent: any((Path(core.expand(d)) / manifest['self']['name']).is_dir() for d in dirs) for agent, dirs in manifest['agent_discovery'].items()},
+                      audit_available=bool(core.audit_command()), audit_path=core.audit_command()[0] if core.audit_command() else None,
+                      gentle_pi_present=any(e['paths'] for e in entries if e['owner'] == 'gentle-shell'),
+                      gentle_pi_version=next((e['version'] for e in entries if e.get('version') and e['owner'] == 'gentle-shell'), None),
+                      gentle_pi_stale=max((e.get('stale_copies', 0) for e in entries if e['owner'] == 'gentle-shell'), default=0),
+                      warnings=warnings, next_step='run: rtb-design-deps install' if design_missing else None)
+        exit_code = int(design_missing)
+    else:
+        output = {'candidates': []}
+        if args.offline:
+            output['reason'] = 'offline'
+        else:
+            result = core.run(core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['find', args.query], telemetry=True)
+            if not result or result.returncode:
+                output['reason'] = 'skills CLI unavailable'
+            else:
+                text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', result.stdout)
+                pattern = r'([^\s@]+/[^\s@]+)@([^\s]+)\s+([\d,]+)\s+installs[^\n]*\n[^\n]*(https?://\S+)'
+                for source, skill, installs, url in re.findall(pattern, text):
+                    output['candidates'].append(dict(source=source, skill=skill, installs=int(installs.replace(',', '')), url=url, already_known=any(d['source'] == source and d['skill'] == skill for d in manifest['dependencies'])))
+    if args.json:
+        print(json.dumps(output, indent=2))
+    elif args.operation == 'discover':
+        print('SOURCE  SKILL  INSTALLS  URL')
+        for item in output['candidates']:
+            print(f"{item['source']}  {item['skill']}  {item['installs']}  {item['url']}")
+        print(f"Summary: {len(output['candidates'])} candidates" + (f" ({output['reason']})" if 'reason' in output else ''))
+    else:
+        rows = [('ID', 'STATE', 'OWNER', 'VERSION/COMMIT', 'UPDATE STATUS')]
+        for item in output['dependencies']:
+            commit = item['installed'].get('commit')
+            version = item.get('version') or (commit[:7] if commit else item['installed'].get('version')) or '-'
+            rows.append((item['id'], item['state'], item['owner'], version, item.get('update_status', '-')))
+        widths = [max(len(str(row[i])) for row in rows) for i in range(4)]
+        for row in rows:
+            print('  '.join(str(value).ljust(widths[i]) if i < 4 else str(value) for i, value in enumerate(row)))
+        if args.operation == 'doctor':
+            print('Tools: ' + ', '.join(f'{k}={v or "unavailable"}' for k, v in output['versions'].items()))
+            print('Agents: ' + ', '.join(f'{k}={"yes" if v else "no"}' for k, v in output['agents'].items()))
+            print('Self: ' + ', '.join(f'{k}={"discoverable" if v else "missing"}' for k, v in output['self_discoverable'].items()))
+            audit_path = output['audit_path']
+            audit_status = 'missing' if not audit_path else 'ok' if shutil.which(audit_path) else 'failed: not found'
+            print(f'Audit CLI: {audit_path or "-"} ({audit_status})')
+            print(f"Gentle-pi: {output['gentle_pi_version'] or 'not found'} (+{output['gentle_pi_stale']} stale store copies)")
+            for name in warnings:
+                print(f'{name}: missing (owned by rtb-financial-ui-audit; run: rtb-ui-update install/update)')
+        print(f"Summary: {len(entries)} dependencies; {sum(e['state'] == 'missing' for e in entries)} missing; {len(warnings)} shared warnings" + (f"; {output['next_step']}" if output.get('next_step') else ''))
+    return exit_code
