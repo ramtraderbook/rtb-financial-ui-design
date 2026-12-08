@@ -27,6 +27,7 @@ def main():
         if name == 'update':
             p.add_argument('ids', nargs='*')
             p.add_argument('--force', action='store_true')
+            p.add_argument('--approve', metavar='FULL_SHA')
         if name == 'rollback':
             p.add_argument('id', nargs='?')
             p.add_argument('--to', metavar='TIMESTAMP')
@@ -59,7 +60,7 @@ def main():
                     print(json.dumps(output, indent=2), flush=True)
                 else:
                     for action in output.get('actions', []):
-                        print(f"{action['id']}: {action['status']}" + (f" ({action['note']})" if action.get('note') else ''), flush=True)
+                        print(f"{action['id']}: {action['status']}" + (f" ({action['note']})" if action.get('note') else '') + (f"; Gentle Shell: {action['gentle_shell']}" if action.get('gentle_shell') else '') + (f"; review diff: {action['review_path']}" if action.get('review_path') else '') + (f"; newly detected, not targeted: {', '.join(action['new_agents'])}" if action.get('new_agents') else ''), flush=True)
                     if output.get('error'):
                         print(output['error'], file=sys.stderr)
                 return code

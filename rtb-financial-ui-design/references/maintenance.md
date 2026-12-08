@@ -5,4 +5,10 @@ Use `rtb-design-deps status --json --max-age 360` for cached preflight; `doctor`
 
 A global `npx skills update` will not update design-owned dependencies installed from temporary local checkouts. Use `rtb-design-deps update` instead.
 
+For an unreviewed revision, update writes the complete skill-folder diff to the reported review path and prints the diffstat and executable/hook warnings. Read the entire diff and review the exact revision before running `rtb-design-deps update ID --approve FULL_SHA`. Approval requires the matching saved diff; it does not replace review.
+
+Failed-install cleanup snapshots destinations immediately before launching the installer and only removes newly appearing canonical content that matches the staged hash, or new links to it. A foreign writer can still create an identical canonical directory after that snapshot; coordinate external installers to avoid this residual race.
+
+Skills-lock recovery re-reads and merges the selected entry and retries once on a detected concurrent change. A different writer can still modify the lock between the final check and atomic replacement; coordinate external writers when possible. If the lock is unreadable, backup and restore leave it unchanged and warn that manual repair is required.
+
 Review provenance, local modifications, hooks and permissions; respect locks, backups, verification and rollback. Never overwrite local changes or use administrative privileges without authorization. Offline use cached functional installations. State lives under `~/.rtb-financial-ui-design`, configurable with `RTB_UI_DESIGN_HOME`; manifest is `config/dependencies.json`. Python entry is `scripts/rtb_design_deps.py`; optional wrappers are `scripts/rtb-design-deps.cmd` and `.sh`. Availability and live installation are pending T5.

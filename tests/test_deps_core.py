@@ -175,7 +175,9 @@ class CoreTests(unittest.TestCase):
             self.assertTrue(entries['financial-ui-patterns']['agents']['codex'])
             self.assertEqual(entries['gentle-design']['state'], 'gentle-managed')
             state.mkdir()
-            digest = hashlib.sha256(b'SKILL.md\0original\0').hexdigest()
+            sys.path.insert(0, str(CLI.parent))
+            from rtb_design import core
+            digest = core.folder_hash(skill)
             (state / 'state.json').write_text(json.dumps({'deps': {'financial-ui-patterns': {'installed_hash': digest}}}), encoding='utf-8')
             self.assertEqual(status()['financial-ui-patterns']['state'], 'installed')
             (skill / 'SKILL.md').write_bytes(b'changed')
@@ -201,7 +203,7 @@ class CoreTests(unittest.TestCase):
             first = check()
             self.assertEqual(first['financial-ui-patterns']['update_status'], 'up-to-date')
             self.assertEqual(first['financial-ui-styles']['update_status'], 'outdated')
-            self.assertEqual(first['playwright']['update_status'], 'outdated')
+            self.assertEqual(first['playwright']['update_status'], 'update_available')
             self.assertEqual(sum(line.startswith('git ') for line in (state / 'calls').read_text().splitlines()), 3)
             check()
             self.assertEqual(sum(line.startswith('git ') for line in (state / 'calls').read_text().splitlines()), 3)
@@ -217,6 +219,41 @@ class CoreTests(unittest.TestCase):
             env['RTB_UI_DESIGN_AUDIT_CMD'] = ''
             self.assertEqual(check('--offline')['playwright']['update_status'], 'delegated: rtb-financial-ui-audit not available')
             self.assertFalse(any(p.is_file() for p in home.rglob('*') if state not in p.parents and p != lock))
+
+    def test_shared_update_delegates_real_audit_status(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            fake = ROOT / 'tests/fixtures/fake_command.py'
+            calls = home / 'calls'
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=str(home), RTB_UI_DESIGN_HOME=str(home / 'state'),
+                       RTB_UI_DESIGN_AUDIT_CMD='"%s" "%s" audit' % (sys.executable, fake), FAKE_CALLS=str(calls))
+            result = subprocess.run([sys.executable, str(CLI), 'update', '--json'], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertTrue(any(action['id'] == 'audit' for action in json.loads(result.stdout)['actions']))
+            self.assertTrue(any(line.startswith('audit update ') for line in calls.read_text().splitlines()))
+
+    def test_folder_hash_includes_cache_types_modes_and_unambiguous_frames(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import core
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            one, two = root / 'one', root / 'two'
+            one.mkdir(); two.mkdir()
+            (one / 'a').write_bytes(b'x\0b\0y')
+            (two / 'a').write_bytes(b'x')
+            (two / 'b').write_bytes(b'y')
+            self.assertNotEqual(core.folder_hash(one), core.folder_hash(two))
+            before = core.folder_hash(one)
+            (one / '__pycache__').mkdir()
+            (one / '__pycache__/x.pyc').write_bytes(b'code')
+            self.assertNotEqual(before, core.folder_hash(one))
+            before = core.folder_hash(two)
+            (two / 'empty').mkdir()
+            self.assertNotEqual(before, core.folder_hash(two))
+            if os.name != 'nt':
+                before = core.folder_hash(two)
+                (two / 'a').chmod(0o755)
+                self.assertNotEqual(before, core.folder_hash(two))
 
     def test_discover_rejects_shell_metacharacters(self):
         with tempfile.TemporaryDirectory() as home:

@@ -7,11 +7,31 @@ import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+from helpers import reviewed_update
 
 CLI = Path(__file__).resolve().parents[1] / 'rtb-financial-ui-design/scripts/rtb_design_deps.py'
 
 
 class MutationTests(unittest.TestCase):
+    def test_update_targets_only_agents_recorded_at_install(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            (home / '.codex').mkdir()
+            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills'], 'claude-code': ['~/.claude/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex', 'claude-code'])]}
+            mf = home / 'manifest.json'
+            mf.write_text(json.dumps(manifest), encoding='utf-8')
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
+            cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
+            def run(*args):
+                return subprocess.run([sys.executable, str(CLI), *args], env=env, capture_output=True, text=True)
+            self.assertEqual(run('install').returncode, 0)
+            (home / '.claude').mkdir()
+            env['FAKE_HEAD'] = 'b' * 40
+            result = run('update', 'base', '--dry-run', '--json', '--max-age', '0')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('claude-code', json.loads(result.stdout)['actions'][0]['status'])
+
     def test_doctor_offline_reports_skipped_npx(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=home,
@@ -112,7 +132,7 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('up-to-date', result.stdout)
             env['FAKE_HEAD'] = 'b' * 40
-            result = run('update', 'base', '--max-age', '0')
+            result = reviewed_update(self, home, env, 'b' * 40, '--max-age', '0')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotEqual(skill.read_bytes(), original)
             self.assertTrue(list((home / 'state/backups/base').glob('*/meta.json')))
@@ -135,13 +155,13 @@ class MutationTests(unittest.TestCase):
             self.assertIn('locally modified', result.stdout)
             self.assertEqual(skill.read_bytes(), before)
             backups_before = len(list((home / 'state/backups/base').iterdir()))
-            result = run('update', 'base', '--max-age', '0', '--force')
+            result = reviewed_update(self, home, env, 'c' * 40, '--max-age', '0', '--force')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertGreater(len(list((home / 'state/backups/base').iterdir())), backups_before)
             before = skill.read_bytes()
             env['FAKE_HEAD'] = 'd' * 40
             env['FAKE_ADD_FAIL'] = '1'
-            result = run('update', 'base', '--max-age', '0')
+            result = reviewed_update(self, home, env, 'd' * 40, '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('restored backup', result.stdout)
             self.assertEqual(skill.read_bytes(), before)
@@ -178,7 +198,7 @@ class MutationTests(unittest.TestCase):
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             self.assertEqual(subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True).returncode, 0)
             env.update(FAKE_HEAD='b' * 40, FAKE_CONTENT_SHA='a' * 40)
-            result = subprocess.run([sys.executable, str(CLI), 'update', 'base', '--max-age', '0'], env=env, capture_output=True, text=True)
+            result = reviewed_update(self, home, env, 'b' * 40, '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('no-op: content unchanged', result.stdout)
             self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['installed_commit'], 'a' * 40)
@@ -277,7 +297,11 @@ class MutationTests(unittest.TestCase):
     def test_run_reports_tree_termination_failure(self):
         sys.path.insert(0, str(CLI.parent))
         from rtb_design import core
-        with mock.patch.object(core, 'terminate_tree', side_effect=OSError('injected termination failure')):
+        def termination_failure(process, job):
+            process.kill()
+            process.communicate()
+            raise OSError('injected termination failure')
+        with mock.patch.object(core, 'terminate_tree', side_effect=termination_failure):
             with self.assertRaisesRegex(core.ProcessTreeTerminationError, 'could not terminate child process tree'):
                 core.run([sys.executable, '-c', 'import time; time.sleep(2)'], timeout=0.2)
 
@@ -291,13 +315,16 @@ class MutationTests(unittest.TestCase):
             target = home / 'skills/base'
             target.mkdir(parents=True)
             (target / 'SKILL.md').write_text('---\nname: base\n---\nold\n', encoding='utf-8')
-            record = {'paths': [str(target)], 'installed_hash': core.folder_hash(target), 'commit': 'old', 'source': 'example/repo'}
+            record = {'paths': [str(target)], 'installed_hash': core.folder_hash(target), 'commit': 'a' * 40, 'source': 'example/repo'}
             state = home / 'state'
             core.atomic_write(state / 'state.json', {'deps': {'base': record}})
-            core.atomic_write(state / 'checks.json', {'base': {'commit': 'new', 'timestamp': time.time()}})
+            core.atomic_write(state / 'checks.json', {'base': {'commit': 'b' * 40, 'timestamp': time.time()}})
             core.atomic_write(home / '.agents/.skill-lock.json', {'skills': {'base': {'source': 'example/repo', 'sourceUrl': 'https://github.com/example/repo'}}})
-            dep = dict(id='base', skill='base', owner='rtb-financial-ui-design', install_method='skills-cli', source='example/repo', agents=['x'])
-            manifest = {'agent_discovery': {'x': [str(target.parent)]}, 'dependencies': [dep]}
+            (home / '.codex').mkdir()
+            dep = dict(id='base', skill='base', skill_path='skills/base', owner='rtb-financial-ui-design', install_method='skills-cli', source='example/repo', agents=['codex'])
+            audit = dict(id='shared', name='shared', owner='rtb-financial-ui-audit')
+            later = dict(id='later', owner='rtb-financial-ui-design', install_method='skills-cli')
+            manifest = {'agent_discovery': {'codex': [str(target.parent)]}, 'dependencies': [audit, dep, later]}
             args = SimpleNamespace(ids=['base'], project=None, offline=False, max_age=1, force=False, dry_run=False)
             @contextmanager
             def staged(*a):
@@ -307,9 +334,29 @@ class MutationTests(unittest.TestCase):
                     return SimpleNamespace(returncode=0, stdout='')
                 (target / 'SKILL.md').write_text('possibly still writing', encoding='utf-8')
                 raise core.ProcessTreeTerminationError('could not terminate child process tree')
-            with mock.patch.object(core, 'HOME', home), mock.patch.object(core, 'STATE', state), mock.patch.object(core, 'inventory', return_value=[{'paths': [str(target)], 'installed': {}}]), mock.patch.object(core, 'run', side_effect=fail), mock.patch.object(update.staging, 'stage', side_effect=staged):
+            entries = [{}, {'paths': [str(target)], 'installed': {}}, {}]
+            with mock.patch.object(core, 'HOME', home), mock.patch.object(core, 'STATE', state), mock.patch.object(core, 'inventory', return_value=entries), mock.patch.object(core, 'run', side_effect=fail), mock.patch.object(update.staging, 'stage', side_effect=staged), mock.patch.object(update.review, 'summarize', return_value=('review', [])), mock.patch.object(update.review, 'diff', return_value='complete diff'), mock.patch.object(update.backup, 'restore') as restore, mock.patch.object(core, 'audit_check') as audit_check:
+                before = (target / 'SKILL.md').read_bytes()
+                pending, pending_code = update.update(manifest, args)
+                self.assertEqual(pending_code, 0, pending)
+                self.assertEqual(pending['actions'][0]['status'], 'review required')
+                self.assertTrue((state / 'reviews/base-bbbbbbb.diff').is_file())
+                self.assertEqual((target / 'SKILL.md').read_bytes(), before)
+                args.approve = 'b' * 40
                 output, code = update.update(manifest, args)
+                # Also exercise a blanket update: a reviewed candidate still must
+                # stop before processing subsequent dependencies or shared audit.
+                (target / 'SKILL.md').write_bytes(before)
+                args.ids = []
+                args.approve = None
+                dep['reviewed_commit'] = 'b' * 40
+                blanket, blanket_code = update.update(manifest, args)
+                self.assertEqual(blanket_code, 1, blanket)
+                self.assertIn('manual recovery required', str(blanket))
+            restore.assert_not_called()
+            audit_check.assert_not_called()
             self.assertEqual(code, 1, output)
+            self.assertIn('manual recovery required', str(output))
             self.assertIn('could not terminate child process tree', str(output))
             self.assertEqual((target / 'SKILL.md').read_text(), 'possibly still writing')
             self.assertTrue(list((state / 'backups/base').glob('*/meta.json')))
@@ -373,6 +420,109 @@ class MutationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'invalid backup'):
                     backup.restore('base', stamp, manifest, 'base', [str(target)])
                 self.assertEqual((victim / 'SKILL.md').read_text(), 'foreign')
+
+    def test_backup_rejects_nested_junction(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import backup, core
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            target = home / 'skills/base'
+            target.mkdir(parents=True)
+            outside = home / 'outside'
+            outside.mkdir()
+            (outside / 'secret').write_text('outside')
+            link = target / 'assets'
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(link))
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+            if os.name == 'nt':
+                self.assertTrue(link.is_junction())
+            original = (outside / 'secret').read_bytes()
+            with mock.patch.object(core, 'STATE', home / 'state'):
+                with self.assertRaisesRegex(ValueError, 'manual action'):
+                    backup.create('base', {'paths': [str(target)]})
+                self.assertFalse((home / 'state/backups/base').exists())
+            self.assertEqual((outside / 'secret').read_bytes(), original)
+            self.assertFalse(any(home.glob('state/backups/**/secret')))
+
+    def test_restore_refuses_corrupted_backup_content(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import backup, core
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            target = home / 'skills/base'
+            target.mkdir(parents=True)
+            (target / 'SKILL.md').write_text('---\nname: base\n---\n')
+            (target / 'reference').write_text('original')
+            with mock.patch.object(core, 'STATE', home / 'state'):
+                stamp = backup.create('base', {'paths': [str(target)]})
+                saved = home / 'state/backups/base' / stamp / '0/reference'
+                saved.write_text('corrupted')
+                (target / 'reference').write_text('current')
+                with self.assertRaisesRegex(ValueError, 'backup.*hash'):
+                    backup.restore('base', stamp, {'agent_discovery': {'x': [str(target.parent)]}}, 'base')
+                self.assertEqual((target / 'reference').read_text(), 'current')
+
+    def test_lock_entry_merge_retries_concurrent_change(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import backup, core
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            lock = home / '.agents/.skill-lock.json'
+            core.atomic_write(lock, {'skills': {'base': {'v': 1}, 'other': {'v': 1}}})
+            original = backup.read_lock
+            calls = [0]
+            def read():
+                data = original()
+                calls[0] += 1
+                if calls[0] == 1:
+                    core.atomic_write(lock, {'skills': {'base': {'v': 1}, 'other': {'v': 2}, 'audit': {'foreign': True}}})
+                return data
+            with mock.patch.object(core, 'HOME', home), mock.patch.object(backup, 'read_lock', side_effect=read):
+                backup.write_lock_entry('base', {'v': 3})
+            self.assertEqual(json.loads(lock.read_text())['skills'], {'base': {'v': 3}, 'other': {'v': 2}, 'audit': {'foreign': True}})
+            self.assertEqual(calls[0], 2)
+
+    def test_restore_with_lock_corrupted_after_backup(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import backup, core
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            target = home / 'skills/base'
+            target.mkdir(parents=True)
+            (target / 'SKILL.md').write_text('old')
+            lock = home / '.agents/.skill-lock.json'
+            core.atomic_write(lock, {'skills': {'base': {'v': 1}}})
+            with mock.patch.object(core, 'HOME', home), mock.patch.object(core, 'STATE', home / 'state'):
+                stamp = backup.create('base', {'paths': [str(target)]}, 'base')
+                (target / 'SKILL.md').write_text('new')
+                lock.write_text('{')
+                with self.assertWarnsRegex(RuntimeWarning, 'skills lock unreadable; left unchanged'):
+                    backup.restore('base', stamp, {'agent_discovery': {'x': [str(target.parent)]}}, 'base')
+                self.assertEqual((target / 'SKILL.md').read_text(), 'old')
+                self.assertEqual(lock.read_text(), '{')
+
+    def test_backup_and_restore_with_unreadable_lock(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import backup, core
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            target = home / 'skills/base'
+            target.mkdir(parents=True)
+            (target / 'SKILL.md').write_text('old')
+            lock = home / '.agents/.skill-lock.json'
+            lock.parent.mkdir(parents=True)
+            lock.write_text('{')
+            with mock.patch.object(core, 'HOME', home), mock.patch.object(core, 'STATE', home / 'state'):
+                with self.assertWarnsRegex(RuntimeWarning, 'skills lock unreadable; left unchanged'):
+                    stamp = backup.create('base', {'paths': [str(target)]}, 'base')
+                (target / 'SKILL.md').write_text('new')
+                with self.assertWarnsRegex(RuntimeWarning, 'skills lock unreadable; left unchanged'):
+                    backup.restore('base', stamp, {'agent_discovery': {'x': [str(target.parent)]}}, 'base')
+                self.assertEqual((target / 'SKILL.md').read_text(), 'old')
+                self.assertEqual(lock.read_text(), '{')
 
     def test_backup_restores_only_selected_lock_entry(self):
         sys.path.insert(0, str(CLI.parent))
@@ -438,7 +588,7 @@ class MutationTests(unittest.TestCase):
             foreign.mkdir(parents=True)
             (foreign / 'SKILL.md').write_text('foreign', encoding='utf-8')
             env['FAKE_HEAD'] = 'b' * 40
-            result = run('update', 'base', '--max-age', '0', '--force')
+            result = reviewed_update(self, home, env, 'b' * 40, '--max-age', '0', '--force')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             meta = json.loads(next((home / 'state/backups/base').glob('*/meta.json')).read_text())
             self.assertNotIn(str(foreign), [item['path'] for item in meta['copies']])
@@ -547,7 +697,7 @@ class MutationTests(unittest.TestCase):
             paths = [home / '.agents/skills/base/SKILL.md', home / '.claude/skills/base/SKILL.md']
             original = [p.read_bytes() for p in paths]
             env.update(FAKE_HEAD='b' * 40, FAKE_BAD_NAME='1')
-            result = run('update', 'base', '--max-age', '0')
+            result = reviewed_update(self, home, env, 'b' * 40, '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('restored backup', result.stdout)
             self.assertEqual([p.read_bytes() for p in paths], original)

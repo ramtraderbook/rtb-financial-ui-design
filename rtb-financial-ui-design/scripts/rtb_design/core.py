@@ -1,5 +1,4 @@
 import glob
-import hashlib
 import json
 import os
 import re
@@ -11,6 +10,7 @@ import time
 import signal
 import warnings
 from pathlib import Path
+from .hashing import folder_hash
 
 PACKAGE = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get('RTB_UI_DESIGN_USER_HOME', str(Path.home())))
@@ -171,19 +171,6 @@ def state_file(strict=False):
         return {}
 
 
-def folder_hash(path):
-    digest = hashlib.sha256()
-    for item in sorted(path.rglob('*')):
-        rel = item.relative_to(path)
-        if any(part in ('.git', '__pycache__') for part in rel.parts) or not item.is_file():
-            continue
-        digest.update(rel.as_posix().encode())
-        digest.update(b'\0')
-        digest.update(item.read_bytes())
-        digest.update(b'\0')
-    return digest.hexdigest()
-
-
 def configured_servers():
     servers = set()
     for relative in ('.gentle-shell/agent/mcp.json', '.pi/agent/mcp.json', '.claude.json'):
@@ -233,6 +220,7 @@ def inventory(manifest, project=None):
         owner = dep['owner']
         present = bool(paths)
         baseline = saved.get(dep['id'], {}).get('installed_hash')
+        baseline = baseline if isinstance(baseline, str) and re.fullmatch(r'v2:[0-9a-f]{64}', baseline) else None
         modified = present and baseline and folder_hash(Path(paths[0])) != baseline
         state = ('locally-modified' if modified else 'gentle-managed' if present and owner == 'gentle-shell'
                  else 'installed' if present else 'optional-absent' if dep['priority'] == 'optional'

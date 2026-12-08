@@ -16,6 +16,20 @@ def is_link(path):
     return os.path.islink(path) or is_junction(path)
 
 
+def contains_nested_links(path):
+    pending = [Path(path)]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                if is_link(child):
+                    return True
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+    return False
+
+
 def remove(path):
     if is_junction(path):
         os.rmdir(path)
@@ -38,7 +52,37 @@ def read_lock():
         raise ValueError('invalid skills lock') from error
 
 
+def write_lock_entry(skill, entry, defaults_only=False):
+    path = core.HOME / '.agents/.skill-lock.json'
+    for attempt in range(2):
+        before = path.read_bytes() if path.exists() else None
+        data = read_lock()
+        data.setdefault('version', 3)
+        data.setdefault('dismissed', {})
+        if not defaults_only:
+            if entry is None:
+                data['skills'].pop(skill, None)
+            elif isinstance(entry, dict):
+                data['skills'][skill] = entry
+            else:
+                raise ValueError('invalid backup lock entry')
+        current = path.read_bytes() if path.exists() else None
+        if current != before:
+            if attempt == 0:
+                continue
+            raise ValueError('skills lock changed during recovery')
+        if defaults_only and before is not None and json.loads(before) == data:
+            return
+        if before is not None or entry is not None or defaults_only:
+            core.atomic_write(path, data)
+        return
+
+
 def create(ident, record, skill=None):
+    for value in record.get('paths', []):
+        path = Path(value)
+        if path.is_dir() and contains_nested_links(path):
+            raise ValueError('nested skill link; manual action required')
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     root = core.STATE / 'backups' / ident / stamp
     root.mkdir(parents=True)
@@ -52,15 +96,19 @@ def create(ident, record, skill=None):
         elif path.is_dir():
             key = str(index)
             shutil.copytree(path, root / key, symlinks=True)
-            copies.append({'key': key, 'path': str(path)})
+            copies.append({'key': key, 'path': str(path), 'hash': core.folder_hash(path)})
     real_paths = {str(Path(item['path']).resolve()) for item in copies if 'key' in item}
     if any(item.get('target') not in real_paths for item in copies if 'target' in item):
         raise ValueError('linked skill target is not a recorded directory')
     meta = {'record': record, 'copies': copies}
     if skill is not None:
-        lock = read_lock()
-        meta['lock_entry'] = lock['skills'].get(skill)
-        meta['lock_skill'] = skill
+        try:
+            lock = read_lock()
+            meta['lock_entry'] = lock['skills'].get(skill)
+            meta['lock_skill'] = skill
+        except ValueError:
+            meta['lock_unreadable'] = True
+            warnings.warn('skills lock unreadable; left unchanged', RuntimeWarning)
     core.atomic_write(root / 'meta.json', meta)
     return stamp
 
@@ -70,7 +118,7 @@ def available(ident):
     return sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'meta.json').is_file()) if root.is_dir() else []
 
 
-def restore(ident, stamp, manifest, skill, authorized_paths=None):
+def restore(ident, stamp, manifest, skill, authorized_paths=None, result_info=None):
     root = core.STATE / 'backups' / ident / stamp
     meta = core.load(root / 'meta.json', None)
     if not isinstance(meta, dict) or not isinstance(meta.get('copies'), list) or not meta['copies'] or not isinstance(meta.get('record'), dict):
@@ -99,6 +147,23 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None):
         raise ValueError('invalid backup link target')
     if 'lock_skill' in meta and meta['lock_skill'] != skill:
         raise ValueError('invalid backup lock skill')
+    copies = [item for item in meta['copies'] if 'key' in item]
+    legacy = any(not isinstance(item.get('hash'), str) or not item['hash'].startswith('v2:') for item in copies)
+    verified_revision = None
+    if legacy:
+        from . import staging
+        commit = meta['record'].get('installed_commit')
+        dep = next((d for d in manifest.get('dependencies', []) if d.get('id') == ident), None)
+        if not commit or not dep:
+            raise ValueError('legacy backup requires installed commit and dependency metadata')
+        with staging.stage(dep, commit) as (_, _, revision_hash):
+            for item in copies:
+                source = root / item['key']
+                if not source.is_dir() or contains_nested_links(source) or core.folder_hash(source) != revision_hash:
+                    raise ValueError('legacy backup does not match installed revision')
+                item['hash'] = revision_hash
+        meta['record']['installed_hash'] = revision_hash
+        verified_revision = commit
     prepared = []
     swapped = []
     token = uuid.uuid4().hex
@@ -118,7 +183,11 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None):
                 source = root / item['key']
                 if not source.is_dir():
                     raise ValueError('backup copy missing')
+                if contains_nested_links(source):
+                    raise ValueError('nested backup link; manual action required')
                 shutil.copytree(source, temporary, symlinks=True)
+                if not isinstance(item.get('hash'), str) or core.folder_hash(temporary) != item['hash']:
+                    raise ValueError('backup copy hash mismatch')
         for path, temporary, old in prepared:
             had_original = path.exists() or is_link(path)
             if had_original:
@@ -130,18 +199,18 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None):
                     old.rename(path)
                 raise
             swapped.append((path, old, had_original))
-        if 'lock_skill' in meta:
-            lock = read_lock()
-            entry = meta.get('lock_entry')
-            if entry is None:
-                lock['skills'].pop(skill, None)
-            elif isinstance(entry, dict):
-                lock['skills'][skill] = entry
+        for item in meta['copies']:
+            if 'key' in item and core.folder_hash(Path(item['path'])) != item['hash']:
+                raise ValueError('restored backup hash mismatch')
+        if meta.get('lock_unreadable'):
+            warnings.warn('skills lock unreadable; left unchanged', RuntimeWarning)
+        elif 'lock_skill' in meta:
+            try:
+                read_lock()
+            except ValueError:
+                warnings.warn('skills lock unreadable; left unchanged', RuntimeWarning)
             else:
-                raise ValueError('invalid backup lock entry')
-            lock_path = core.HOME / '.agents/.skill-lock.json'
-            if lock_path.exists() or entry is not None:
-                core.atomic_write(lock_path, lock)
+                write_lock_entry(skill, meta.get('lock_entry'))
     except (OSError, ValueError):
         for path, old, had_original in reversed(swapped):
             remove(path)
@@ -158,4 +227,6 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None):
                 remove(old)
             except OSError as error:
                 warnings.warn(f'could not remove old backup {old}: {error}', RuntimeWarning)
+    if result_info is not None:
+        result_info['verified_revision'] = verified_revision
     return meta['record']

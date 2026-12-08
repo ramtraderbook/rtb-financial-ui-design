@@ -1,10 +1,13 @@
 """Pin a design dependency to a verified temporary checkout."""
+import os
 import re
 import shutil
+import stat
 import tempfile
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from . import core
+from . import backup, core
 
 
 @contextmanager
@@ -33,9 +36,18 @@ def stage(dep, sha):
         skill = repo / relative
         if not skill.resolve().is_relative_to(repo.resolve()):
             raise ValueError('invalid skill path')
+        if backup.is_link(skill) or (skill.is_dir() and backup.contains_nested_links(skill)):
+            raise ValueError('staged skill contains a link')
         from .mutate import verify
         if not skill.is_dir() or not verify(skill, dep['skill']):
             raise ValueError('staged skill verification failed')
         yield repo, skill, core.folder_hash(skill)
     finally:
-        shutil.rmtree(repo)
+        def retry_writable(function, path, _error):
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            function(path)
+
+        try:
+            shutil.rmtree(repo, onerror=retry_writable)
+        except OSError as error:
+            warnings.warn(f'Could not remove staging checkout {repo}: {error}', RuntimeWarning)

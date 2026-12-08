@@ -81,15 +81,20 @@ def install(manifest, args):
         canonical = core.HOME / '.agents/skills' / dep['skill']
         destinations = list(dict.fromkeys([canonical] + [Path(core.expand(directory)) / dep['skill'] for agent in agents
                         for directory in manifest['agent_discovery'].get(agent, [])]))
-        if any(path.exists() or backup.is_link(path) for path in destinations):
+        preexisting = {path for path in destinations if path.exists() or backup.is_link(path)}
+        if preexisting:
             results.append({'id': ident, 'status': 'failed: install destination already exists', 'note': note})
             failed = True
             continue
         started = False
+        launch_existing = set()
+        staged_hash = None
+        state_write_started = False
         previous_record = state['deps'].get(ident)
         try:
             with staging.stage(dep, commit) as (repo, _, staged_hash):
                 cmd[cmd.index('<staged checkout>')] = str(repo)
+                launch_existing = {path for path in destinations if path.exists() or backup.is_link(path)}
                 started = True
                 result = core.run(cmd, timeout=180, telemetry=True)
                 found = {agent: [Path(core.expand(directory)) / dep['skill']
@@ -97,24 +102,23 @@ def install(manifest, args):
                                  if verify(Path(core.expand(directory)) / dep['skill'], dep['skill'])]
                          for agent in agents}
                 paths = list(dict.fromkeys(p for values in found.values() for p in values))
+                allowed_roots = {Path(core.expand(directory)).resolve() for dirs in manifest['agent_discovery'].values() for directory in dirs}
                 for path in list(paths):
                     if backup.is_link(path):
-                        target = path.resolve()
-                        target_path = next((candidate for candidate in destinations if candidate.resolve() == target), None)
-                        if target_path is None:
-                            raise ValueError('linked skill target outside install destinations')
-                        if target_path not in paths:
-                            paths.append(target_path)
+                        if (canonical.parent.resolve() not in allowed_roots or backup.is_link(canonical)
+                                or not canonical.is_dir() or path.resolve() != canonical.resolve()):
+                            raise ValueError('linked skill target is not the authorized canonical directory')
+                        if canonical not in paths:
+                            paths.append(canonical)
                 if not result or result.returncode or not all(found.values()) or not paths:
                     raise ValueError('skills install or verification failed')
                 if any(core.folder_hash(path) != staged_hash for path in paths):
                     raise ValueError('installed content does not match staged skill')
-                lock = backup.read_lock()
-                lock.setdefault('version', 3)
-                lock.setdefault('dismissed', {})
-                core.atomic_write(core.HOME / '.agents/.skill-lock.json', lock)
+                backup.write_lock_entry(dep['skill'], None, defaults_only=True)
                 state['deps'][ident] = {'source': dep['source'], 'installed_commit': commit, 'commit': commit,
-                                        'installed_hash': staged_hash, 'installed_at': now(), 'paths': list(map(str, paths))}
+                                        'installed_hash': staged_hash, 'installed_at': now(), 'paths': list(map(str, paths)),
+                                        'agents': agents}
+                state_write_started = True
                 core.atomic_write(core.STATE / 'state.json', state)
             status = 'installed'
         except (OSError, ValueError, KeyError) as error:
@@ -124,16 +128,20 @@ def install(manifest, args):
                 state['deps'][ident] = previous_record
             status = 'failed: ' + str(error)
             failed = True
+            if state_write_started:
+                try:
+                    core.atomic_write(core.STATE / 'state.json', state)
+                except (OSError, ValueError) as state_error:
+                    status += '; state revert failed: ' + str(state_error)
             if started:
                 try:
-                    for path in sorted(destinations, key=lambda p: not backup.is_link(p)):
-                        backup.remove(path)
-                    lock = backup.read_lock()
-                    if old_lock is None:
-                        lock['skills'].pop(dep['skill'], None)
-                    else:
-                        lock['skills'][dep['skill']] = old_lock
-                    core.atomic_write(core.HOME / '.agents/.skill-lock.json', lock)
+                    for path in destinations:
+                        if path not in launch_existing and path != canonical and backup.is_link(path) and path.resolve() == canonical.resolve():
+                            backup.remove(path)
+                    if (canonical not in launch_existing and not backup.is_link(canonical) and canonical.is_dir()
+                            and core.folder_hash(canonical) == staged_hash):
+                        backup.remove(canonical)
+                    backup.write_lock_entry(dep['skill'], old_lock)
                 except (OSError, ValueError) as cleanup_error:
                     status += '; cleanup failed: ' + str(cleanup_error)
         item = {'id': ident, 'status': status, 'note': note}
