@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -216,6 +217,79 @@ class CoreTests(unittest.TestCase):
             env['RTB_UI_DESIGN_AUDIT_CMD'] = ''
             self.assertEqual(check('--offline')['playwright']['update_status'], 'delegated: rtb-financial-ui-audit not available')
             self.assertFalse(any(p.is_file() for p in home.rglob('*') if state not in p.parents and p != lock))
+
+    def test_discover_rejects_shell_metacharacters(self):
+        with tempfile.TemporaryDirectory() as home:
+            marker = Path(home) / 'calls'
+            fake = ROOT / 'tests/fixtures/fake_command.py'
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=home,
+                       RTB_UI_DESIGN_SKILLS_CMD='"%s" "%s" skills' % (sys.executable, fake), FAKE_CALLS=str(marker))
+            result = subprocess.run([sys.executable, str(CLI), 'discover', 'x"&echo INJECTED&"', '--json'], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(marker.exists())
+
+    def test_timeout_terminates_grandchild_writer(self):
+        import time
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import core
+        with tempfile.TemporaryDirectory() as home:
+            marker = Path(home) / 'marker'
+            writer = Path(home) / 'writer.py'
+            writer.write_text('import sys,time\nfrom pathlib import Path\np=Path(sys.argv[1])\nwhile True:\n with p.open("a") as f: f.write("x")\n time.sleep(.05)\n', encoding='utf-8')
+            launcher = Path(home) / 'launcher.py'
+            launcher.write_text('import subprocess,sys,time\nsubprocess.Popen([sys.executable,sys.argv[1],sys.argv[2]])\ntime.sleep(30)\n', encoding='utf-8')
+            self.assertIsNone(core.run([sys.executable, str(launcher), str(writer), str(marker)], timeout=1.5))
+            self.assertTrue(marker.exists())
+            size = marker.stat().st_size
+            time.sleep(.6)
+            self.assertEqual(marker.stat().st_size, size)
+
+    def test_timeout_kills_writer_after_launcher_exits(self):
+        import time
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import core
+        with tempfile.TemporaryDirectory() as home:
+            marker = Path(home) / 'marker'
+            writer = Path(home) / 'writer.py'
+            writer.write_text('import sys,time\nfrom pathlib import Path\np=Path(sys.argv[1])\nend=time.monotonic()+4\nwhile time.monotonic()<end:\n with p.open("a") as f: f.write("x")\n time.sleep(.05)\n', encoding='utf-8')
+            launcher = Path(home) / 'launcher.py'
+            launcher.write_text('import subprocess,sys\nsubprocess.Popen([sys.executable,sys.argv[1],sys.argv[2]])\n', encoding='utf-8')
+            start = time.monotonic()
+            self.assertIsNone(core.run([sys.executable, str(launcher), str(writer), str(marker)], timeout=1))
+            self.assertLess(time.monotonic() - start, 3, 'timeout did not terminate descendant')
+            size = marker.stat().st_size
+            time.sleep(.3)
+            self.assertEqual(marker.stat().st_size, size)
+
+    def test_batch_metacharacters_rejected_before_execution(self):
+        sys.path.insert(0, str(CLI.parent))
+        from rtb_design import core
+        with mock.patch.object(core.shutil, 'which', return_value='fake.cmd'):
+            with mock.patch.object(core.subprocess, 'Popen') as popen:
+                with self.assertRaisesRegex(ValueError, 'unsafe argument'):
+                    core.run(['fake', 'x"&echo INJECTED&"'])
+                popen.assert_not_called()
+
+    def test_overridden_home_reaches_subprocess(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=home)
+            script = 'import sys; sys.path.insert(0,sys.argv[1]); from rtb_design.core import run; r=run([sys.executable,"-c","import os;print(os.environ[\'HOME\']);print(os.environ[\'USERPROFILE\'])"]); print(r.stdout, end="")'
+            result = subprocess.run([sys.executable, '-c', script, str(CLI.parent)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [home, home])
+
+    def test_corrupt_state_blocks_mutations(self):
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home) / 'state'
+            state.mkdir()
+            path = state / 'state.json'
+            path.write_text('{broken', encoding='utf-8')
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=home, RTB_UI_DESIGN_HOME=str(state), RTB_UI_DESIGN_AUDIT_CMD='')
+            for operation in ('install', 'update', 'rollback'):
+                result = subprocess.run([sys.executable, str(CLI), operation, '--offline'], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('state file corrupt', result.stderr)
+                self.assertEqual(path.read_text(encoding='utf-8'), '{broken')
 
     def test_discover(self):
         with tempfile.TemporaryDirectory() as home:

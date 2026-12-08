@@ -23,6 +23,7 @@ def main():
             p.add_argument('query')
         if name == 'install':
             p.add_argument('--include', action='append', default=[], metavar='ID')
+            p.add_argument('--accept-unreviewed', action='store_true')
         if name == 'update':
             p.add_argument('ids', nargs='*')
             p.add_argument('--force', action='store_true')
@@ -30,33 +31,44 @@ def main():
             p.add_argument('id', nargs='?')
             p.add_argument('--to', metavar='TIMESTAMP')
     args = parser.parse_args()
+    if args.operation == 'discover' and not re.fullmatch(r'[A-Za-z0-9 ._/@+\-]{1,80}', args.query):
+        print('invalid discover query', file=sys.stderr)
+        return 2
     if args.operation in ('install', 'update', 'rollback'):
         from contextlib import nullcontext
         from .lock import Lock, Locked
         from . import mutate
         try:
             with (nullcontext() if args.dry_run else Lock()):
+                core.state_file(strict=True)
                 manifest = core.load(core.MANIFEST, {})
                 if not manifest.get('dependencies'):
                     print('Invalid dependency manifest', file=sys.stderr)
                     return 2
-                if args.operation == 'install':
-                    output, code = mutate.install(manifest, args)
-                else:
-                    from . import update
-                    output, code = (update.update(manifest, args) if args.operation == 'update'
-                                    else update.rollback(manifest, args))
+                try:
+                    if args.operation == 'install':
+                        output, code = mutate.install(manifest, args)
+                    else:
+                        from . import update
+                        output, code = (update.update(manifest, args) if args.operation == 'update'
+                                        else update.rollback(manifest, args))
+                except core.ProcessTreeTerminationError as error:
+                    print(error, file=sys.stderr, flush=True)
+                    return 1
                 if args.json:
-                    print(json.dumps(output, indent=2))
+                    print(json.dumps(output, indent=2), flush=True)
                 else:
                     for action in output.get('actions', []):
-                        print(f"{action['id']}: {action['status']}" + (f" ({action['note']})" if action.get('note') else ''))
+                        print(f"{action['id']}: {action['status']}" + (f" ({action['note']})" if action.get('note') else ''), flush=True)
                     if output.get('error'):
                         print(output['error'], file=sys.stderr)
                 return code
         except Locked as error:
             print(error, file=sys.stderr)
             return 3
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
     manifest = core.load(core.MANIFEST, {})
     if not manifest.get('dependencies'):
         print('Invalid dependency manifest', file=sys.stderr)

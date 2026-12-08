@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+import signal
+import warnings
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[2]
@@ -39,15 +41,134 @@ def resolve_command(args):
     return [shutil.which(args[0]) or args[0], *args[1:]]
 
 
+class ProcessTreeTerminationError(RuntimeError):
+    pass
+
+
+class WindowsJob:
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [('process_time', ctypes.c_longlong), ('job_time', ctypes.c_longlong),
+                        ('flags', wintypes.DWORD), ('min_working_set', ctypes.c_size_t),
+                        ('max_working_set', ctypes.c_size_t), ('active_process_limit', wintypes.DWORD),
+                        ('affinity', ctypes.c_size_t), ('priority', wintypes.DWORD), ('scheduling', wintypes.DWORD)]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in
+                        ('read_ops', 'write_ops', 'other_ops', 'read_bytes', 'write_bytes', 'other_bytes')]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [('basic', BasicLimits), ('io', IoCounters), ('process_memory', ctypes.c_size_t),
+                        ('job_memory', ctypes.c_size_t), ('peak_process_memory', ctypes.c_size_t),
+                        ('peak_job_memory', ctypes.c_size_t)]
+
+        self.api = ctypes.WinDLL('kernel32', use_last_error=True)
+        self.api.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        self.api.CreateJobObjectW.restype = wintypes.HANDLE
+        self.api.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        self.api.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        self.api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self.api.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.handle = self.api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        limits = ExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            self.close()
+            raise error
+
+    def assign(self, process):
+        import ctypes
+        if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def terminate(self):
+        import ctypes
+        if not self.api.TerminateJobObject(self.handle, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self):
+        if self.handle:
+            self.api.CloseHandle(self.handle)
+            self.handle = None
+
+
+def terminate_tree(process, job):
+    if job is not None:
+        job.terminate()
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def run(args, timeout=20, telemetry=False):
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
+    if 'RTB_UI_DESIGN_USER_HOME' in env:
+        env['HOME'] = env['USERPROFILE'] = str(HOME)
+        if os.name == 'nt':
+            env['HOMEDRIVE'], env['HOMEPATH'] = os.path.splitdrive(str(HOME))
     if telemetry:
         env.update(DISABLE_TELEMETRY='1', DO_NOT_TRACK='1')
+    args = resolve_command(args)
+    if args and Path(args[0]).suffix.lower() in ('.cmd', '.bat') and any(re.search(r'[&|<>^%!"()\r\n]', str(arg)) for arg in args[1:]):
+        raise ValueError('unsafe argument for Windows batch command')
+    job = None
     try:
-        return subprocess.run(resolve_command(args), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout, env=env)
-    except (OSError, subprocess.TimeoutExpired):
+        if os.name == 'nt':
+            job = WindowsJob()
+        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   encoding='utf-8', errors='replace', env=env,
+                                   start_new_session=(os.name != 'nt'),
+                                   creationflags=0x00000004 if job else 0)
+        if job:
+            try:
+                job.assign(process)
+                import ctypes
+                ntdll = ctypes.WinDLL('ntdll')
+                ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+                if ntdll.NtResumeProcess(int(process._handle)) != 0:
+                    raise OSError('could not resume subprocess')
+            except OSError:
+                process.kill()
+                process.wait()
+                raise
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                terminate_tree(process, job)
+            except OSError as error:
+                raise ProcessTreeTerminationError('could not terminate child process tree: ' + str(error)) from error
+            process.communicate()
+            return None
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+    except OSError:
         return None
+    finally:
+        if job:
+            job.close()
+
+
+def state_file(strict=False):
+    path = STATE / 'state.json'
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('deps', {}), dict):
+            raise ValueError('invalid state structure')
+        return data
+    except (OSError, ValueError, UnicodeError):
+        message = f'state file corrupt: {path}; fix or move it'
+        if strict:
+            raise ValueError(message)
+        warnings.warn(message, RuntimeWarning)
+        return {}
 
 
 def folder_hash(path):
@@ -84,7 +205,7 @@ def configured_servers():
 
 def inventory(manifest, project=None):
     lock = load(HOME / '.agents/.skill-lock.json', {}).get('skills', {})
-    saved = load(STATE / 'state.json', {}).get('deps', {})
+    saved = state_file().get('deps', {})
     results = []
     servers = configured_servers()
     for dep in manifest['dependencies']:
@@ -163,18 +284,20 @@ def audit_command():
 def audit_check(audit, offline, max_age):
     if not audit:
         return None, 'delegated: rtb-financial-ui-audit not available', None
-    args = resolve_command(audit) + ['check', '--json', '--max-age', str(max_age)]
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
+    args = audit + ['check', '--json', '--max-age', str(max_age)]
     reason = None
     try:
         try:
-            result = subprocess.run(args + (['--offline'] if offline else []), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, env=env)
+            result = run(args + (['--offline'] if offline else []), timeout=180)
+            if result is None:
+                raise subprocess.TimeoutExpired(args, 180)
         except subprocess.TimeoutExpired:
             if offline:
                 return None, 'audit CLI failed: timed out', None
             reason = 'audit online check timed out'
-            result = subprocess.run(args + ['--offline'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, env=env)
+            result = run(args + ['--offline'], timeout=180)
+            if result is None:
+                raise subprocess.TimeoutExpired(args, 180)
         if result.returncode:
             return None, f'audit CLI failed: exit {result.returncode}', reason
         data = json.loads(result.stdout.lstrip('\ufeff'))

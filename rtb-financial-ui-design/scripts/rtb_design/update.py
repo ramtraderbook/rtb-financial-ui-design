@@ -8,7 +8,7 @@ def delegate(args):
     audit = core.audit_command()
     if not audit:
         return 'delegated: rtb-financial-ui-audit not available; run its installer', False
-    cmd = audit + ['update', '--json'] + (['--dry-run'] if args.dry_run else []) + (['--offline'] if args.offline else [])
+    cmd = audit + ['update', '--json'] + (['--dry-run'] if args.dry_run else []) + (['--offline'] if args.offline else []) + (['--project', args.project] if args.project else [])
     result = core.run(cmd, timeout=180)
     if not result or result.returncode:
         return 'delegated: audit update failed', True
@@ -36,7 +36,10 @@ def update(manifest, args):
         if args.ids and ident not in args.ids:
             continue
         if dep['owner'] == 'rtb-financial-ui-audit':
-            shared = True
+            if args.ids:
+                actions.append({'id': ident, 'status': 'shared dependency owned by rtb-financial-ui-audit; run: rtb-ui-update update'})
+            else:
+                shared = True
             continue
         if dep['owner'] != 'rtb-financial-ui-design' or dep['install_method'] != 'skills-cli':
             actions.append({'id': ident, 'status': 'report-only'})
@@ -66,7 +69,7 @@ def update(manifest, args):
         if installed == previous.get('commit'):
             actions.append({'id': ident, 'status': 'up-to-date'})
             continue
-        paths = list(dict.fromkeys(record.get('paths', []) + entry['paths']))
+        paths = list(dict.fromkeys(record.get('paths', [])))
         if not paths or any(not Path(p).is_dir() for p in paths):
             actions.append({'id': ident, 'status': 'failed: installed path missing'})
             failed = True
@@ -75,31 +78,71 @@ def update(manifest, args):
             actions.append({'id': ident, 'status': 'failed: locally modified'})
             failed = True
             continue
+        try:
+            lock_entry = backup.read_lock()['skills'].get(dep['skill'], {})
+        except ValueError:
+            lock_entry = {}
+        expected = dep['source'].lower().removesuffix('.git').rstrip('/')
+        source = str(lock_entry.get('source', '')).lower().removesuffix('.git').rstrip('/')
+        url = str(lock_entry.get('sourceUrl', '')).lower().removesuffix('.git').rstrip('/')
+        if source != expected or url != 'https://github.com/' + expected:
+            actions.append({'id': ident, 'status': 'failed: source mismatch'})
+            failed = True
+            continue
         cmd = core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['update', dep['skill'], '-g', '-y']
         if args.dry_run:
             actions.append({'id': ident, 'status': 'planned: ' + ' '.join(cmd)})
             continue
+        stamp = None
+        mutation_started = False
         try:
             before = dict(record, paths=paths)
-            stamp = backup.create(ident, before)
+            before_hashes = [core.folder_hash(Path(p)) for p in paths]
+            stamp = backup.create(ident, before, dep['skill'])
+            mutation_started = True
             result = core.run(cmd, timeout=180, telemetry=True)
             if not result or result.returncode or not all(mutate.verify(Path(p), dep['skill']) for p in paths):
-                backup.restore(ident, stamp)
+                backup.restore(ident, stamp, manifest, dep['skill'], paths)
+                mutation_started = False
                 status = 'rolled-back: update or verification failed'
                 failed = True
             else:
-                records[ident] = dict(record, paths=paths, installed_hash=core.folder_hash(Path(paths[0])), commit=previous['commit'], installed_at=mutate.now())
+                hashes = [core.folder_hash(Path(p)) for p in paths]
+                if any(after == before for before, after in zip(before_hashes, hashes)):
+                    raise ValueError('no-op: content unchanged')
+                if len(set(hashes)) != 1:
+                    raise ValueError('updated copies disagree')
+                records[ident] = dict(record, paths=paths, installed_hash=hashes[0], commit=previous['commit'], installed_at=mutate.now())
                 core.atomic_write(core.STATE / 'state.json', state)
+                mutation_started = False
                 status = 'updated'
+        except core.ProcessTreeTerminationError as error:
+            records[ident] = record
+            status = 'failed: ' + str(error) + '; backup retained; manual recovery required'
+            failed = True
         except (OSError, ValueError) as error:
+            records[ident] = record
             status = 'failed: ' + str(error)
+            if mutation_started and stamp:
+                try:
+                    backup.restore(ident, stamp, manifest, dep['skill'], paths)
+                    status += '; restored backup'
+                except (OSError, ValueError) as restore_error:
+                    status += '; restore failed: ' + str(restore_error)
             failed = True
         action = {'id': ident, 'status': status}
         actions.append(action)
     if shared:
-        result, error = delegate(args)
-        actions.append({'id': 'audit', 'status': result})
-        failed |= error
+        audit_data, audit_error, _ = core.audit_check(core.audit_command(), args.offline, args.max_age)
+        shared_ids = {d['id'] for d in deps if d['owner'] == 'rtb-financial-ui-audit'}
+        shared_names = {d['name'] for d in deps if d['owner'] == 'rtb-financial-ui-audit'}
+        outdated = any(item.get('name') in shared_ids | shared_names and item.get('update_status') == 'outdated' for item in (audit_data or {}).get('deps', []))
+        if outdated:
+            result, error = delegate(args)
+            actions.append({'id': 'audit', 'status': result})
+            failed |= error
+        elif audit_error:
+            actions.append({'id': 'audit', 'status': audit_error})
     if not args.dry_run:
         for action in actions:
             mutate.log(action)
@@ -124,13 +167,17 @@ def rollback(manifest, args):
     if not record:
         return {'error': 'installation record not found'}, 1
     try:
-        current = backup.create(args.id, record)
-        restored = backup.restore(args.id, stamp)
+        current = backup.create(args.id, record, dep['skill'])
+        restored = backup.restore(args.id, stamp, manifest, dep['skill'], record.get('paths', []))
         if not restored.get('paths') or not all(mutate.verify(Path(p), dep['skill']) for p in restored['paths']):
-            backup.restore(args.id, current)
+            backup.restore(args.id, current, manifest, dep['skill'], record.get('paths', []))
             return {'error': 'rollback verification failed'}, 1
         state['deps'][args.id] = restored
-        core.atomic_write(core.STATE / 'state.json', state)
+        try:
+            core.atomic_write(core.STATE / 'state.json', state)
+        except (OSError, ValueError):
+            backup.restore(args.id, current, manifest, dep['skill'], record.get('paths', []))
+            raise
         action = {'id': args.id, 'status': 'restored: ' + stamp}
         mutate.log(action)
         return {'actions': [action]}, 0
