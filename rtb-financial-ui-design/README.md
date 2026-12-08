@@ -30,7 +30,7 @@ On Windows, save this as `rtb-design-deps.cmd`:
 "<python>" "<skill>\scripts\rtb_design_deps.py" %*
 ```
 
-Alternatively, run the CLI directly with `python <skill>/scripts/rtb_design_deps.py`. Update the skill with `git pull` once a remote is configured (none yet). See [compatibility](references/agent-compatibility.md) for verified discovery.
+Alternatively, run the CLI directly with `"<python>" "<skill>/scripts/rtb_design_deps.py"`. Update with `git pull` from the skill's repository. See [compatibility](references/agent-compatibility.md) for verified discovery.
 
 ## Use
 Ask naturally:
@@ -51,4 +51,4 @@ Design-owned dependencies are managed by `rtb-design-deps`, shared ones delegate
 Use `rtb-design-deps check --json --max-age 360` for cached update availability (`--offline` without network), `rtb-design-deps status --json` for inventory, or `rtb-design-deps doctor`; `rtb-design-deps update` selectively updates the RTB ecosystem, not every installed skill. See [maintenance](references/maintenance.md) and [catalog](references/external-tools.md).
 
 ## Limitations
-Live Gentle Design canvas flow, Linux, and the POSIX flock and process-group branches remain unverified. Real `update` and `rollback` have only been exercised in tests and isolated homes, not on this machine. Optional tools require authorization. Audit is independent and may be absent; then final audit is reported as unavailable. Never send private financial data to external services without approval.
+On Windows with Gentle Shell, native canvas opening, comment receipt and resolution, and handoff from `in_progress` to `implemented` with loopback preview were verified live. A comment-driven visual edit of one artboard, Linux/POSIX (including flock and process-group branches), and real `update` and `rollback` on a live machine remain unverified; update and rollback have only been exercised in tests and isolated homes. Optional tools require authorization. Audit is independent and may be absent; then final audit is reported as unavailable. Never send private financial data to external services without approval.

@@ -5,6 +5,8 @@ Never: change engines, strategies, formulas or statistical results to fit a desi
 
 Financial-ui-patterns' stocks 2 dp guidance is not universal: precision follows the instrument, venue tick size and context.
 
-Clearly separate synthetic from real data and show a visible `Synthetic example data` badge on mockups using synthetic data. Never present it as actual results.
+Clearly separate synthetic from real data and show a visible label containing `Synthetic` and `not live` on mockups using synthetic data, such as `Synthetic example · not live data`. Never present it as actual results.
+
+Before marking a handoff implemented, verify that the diff shows no calculation or engine files changed, run the project's tests, and reconcile displayed values against source data.
 
 Choose representations by asking: what decision and comparison is needed? What data, units, uncertainty, sample size, update rate and resolution exist? Which representation communicates them honestly and accessibly? Equity curves, drawdown, percentiles, distributions, sensitivity matrices, correlations, heatmaps, strategy comparisons, simulated paths, time series and market feeds are possibilities, not mandatory charts. Distinguish confidence intervals, predictive intervals and percentile bands; do not relabel one as another.
