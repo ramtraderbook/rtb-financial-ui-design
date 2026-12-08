@@ -1,0 +1,6 @@
+odd/
+.atl/
+__pycache__/
+*.pyc
+.rtb-state/
+.scratch/
