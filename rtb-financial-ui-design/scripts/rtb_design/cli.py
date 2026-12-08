@@ -22,7 +22,7 @@ def main():
         if name == 'discover':
             p.add_argument('query')
         if name == 'check':
-            p.add_argument('ids', nargs='*', metavar='ID', help='dependency IDs to check (default: all)')
+            p.add_argument('ids', nargs='*', metavar='ID', help='scope design probes; audit IDs are reported as delegated (default: all)')
         if name == 'install':
             p.add_argument('--include', action='append', default=[], metavar='ID')
             p.add_argument('--accept-unreviewed', action='store_true')
@@ -105,7 +105,7 @@ def main():
     if args.operation == 'status':
         exit_code = int(missing)
     elif args.operation == 'check':
-        output['dependencies'] = core.check(manifest, entries, args.offline, args.max_age, args.dry_run)
+        output['dependencies'] = core.check(manifest, entries, args.offline, args.max_age, args.dry_run, scoped=bool(args.ids))
     elif args.operation == 'doctor':
         versions = {}
         for name in ('python', 'git', 'node', 'npx'):
@@ -150,7 +150,7 @@ def main():
         for item in output['dependencies']:
             commit = item['installed'].get('commit')
             version = item.get('version') or (commit[:7] if commit else item['installed'].get('version')) or '-'
-            rows.append((item['id'], item['state'], item['owner'], version, item.get('update_status', '-')))
+            rows.append((item['id'], item['state'], item['owner'], version, item.get('update_status', '-') + (f" ({item['note']})" if item.get('note') else '')))
         widths = [max(len(str(row[i])) for row in rows) for i in range(4)]
         for row in rows:
             print('  '.join(str(value).ljust(widths[i]) if i < 4 else str(value) for i, value in enumerate(row)))

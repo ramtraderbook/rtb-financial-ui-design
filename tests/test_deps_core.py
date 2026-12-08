@@ -274,6 +274,24 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(check('--offline')['playwright']['update_status'], 'delegated: rtb-financial-ui-audit not available')
             self.assertFalse(any(p.is_file() for p in home.rglob('*') if state not in p.parents and p != lock))
 
+    def test_check_selected_audit_dependency_does_not_delegate(self):
+        with tempfile.TemporaryDirectory() as home:
+            fake = ROOT / 'tests/fixtures/fake_command.py'
+            calls = Path(home) / 'calls'
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=home, RTB_UI_DESIGN_HOME=str(Path(home) / 'state'),
+                       RTB_UI_DESIGN_AUDIT_CMD='"%s" "%s" audit' % (sys.executable, fake), FAKE_CALLS=str(calls))
+            def check(*ids):
+                result = subprocess.run([sys.executable, str(CLI), 'check', '--offline', '--json', *ids], env=env, capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                return {d['id']: d for d in json.loads(result.stdout)['dependencies']}
+            selected = check('playwright')
+            self.assertEqual(set(selected), {'playwright'})
+            self.assertEqual(selected['playwright']['update_status'], 'delegated')
+            self.assertIn('rtb_ui_update.py check', selected['playwright']['note'])
+            self.assertFalse(calls.exists())
+            self.assertEqual(check()['playwright']['update_status'], 'update_available')
+            self.assertEqual(len(calls.read_text().splitlines()), 1)
+
     def test_shared_update_delegates_real_audit_status(self):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
