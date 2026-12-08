@@ -92,13 +92,15 @@ def install(manifest, args):
         state_write_started = False
         previous_record = state['deps'].get(ident)
         try:
-            if any(backup.is_link(path.parent) for path in destinations):
+            if any(backup.redirected_root(path.parent) for path in destinations):
                 raise ValueError('linked discovery root; manual action required')
             with staging.stage(dep, commit) as (repo, _, staged_hash):
                 cmd[cmd.index('<staged checkout>')] = str(repo)
-                if any(backup.is_link(path.parent) for path in destinations):
+                if any(backup.redirected_root(path.parent) for path in destinations):
                     raise ValueError('linked discovery root; manual action required')
                 launch_existing = {path for path in destinations if path.exists() or backup.is_link(path)}
+                if launch_existing:
+                    raise ValueError('install destination already exists')
                 started = True
                 result = core.run(cmd, timeout=180, telemetry=True)
                 found = {agent: [Path(core.expand(directory)) / dep['skill']

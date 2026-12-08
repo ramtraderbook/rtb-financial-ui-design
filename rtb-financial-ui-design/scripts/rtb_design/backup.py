@@ -16,6 +16,28 @@ def is_link(path):
     return os.path.islink(path) or is_junction(path)
 
 
+def redirected_root(path):
+    path = Path(os.path.abspath(path))
+    home = Path(os.path.abspath(core.HOME))
+    try:
+        path.relative_to(home)
+        stop = home.parent
+    except ValueError:
+        stop = path.anchor
+    while path != stop and str(path) != str(stop):
+        if is_link(path):
+            return True
+        try:
+            if getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
+                return True
+        except FileNotFoundError:
+            pass
+        if path.parent == path:
+            break
+        path = path.parent
+    return False
+
+
 def validate_link_targets(paths):
     paths = [Path(p) for p in paths]
     directories = {os.path.normcase(os.path.realpath(p)) for p in paths
@@ -97,6 +119,8 @@ def create(ident, record, skill=None):
     validate_link_targets(record.get('paths', []))
     for value in record.get('paths', []):
         path = Path(value)
+        if redirected_root(path.parent):
+            raise ValueError('linked discovery root; manual action required')
         if path.is_dir() and contains_nested_links(path):
             raise ValueError('nested skill link; manual action required')
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
@@ -113,6 +137,8 @@ def create(ident, record, skill=None):
             key = str(index)
             shutil.copytree(path, root / key, symlinks=True, ignore=reject_copy_links)
             copies.append({'key': key, 'path': str(path), 'hash': core.folder_hash(path)})
+    for item in copies:
+        item['discovery_root'] = str(Path(item['path']).parent)
     real_paths = {str(Path(item['path']).resolve()) for item in copies if 'key' in item}
     if any(item.get('target') not in real_paths for item in copies if 'target' in item):
         raise ValueError('linked skill target is not a recorded directory')
@@ -139,13 +165,15 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None, result_info=No
     meta = core.load(root / 'meta.json', None)
     if not isinstance(meta, dict) or not isinstance(meta.get('copies'), list) or not meta['copies'] or not isinstance(meta.get('record'), dict):
         raise ValueError('invalid backup')
-    allowed = {Path(core.expand(directory)).resolve() for dirs in manifest['agent_discovery'].values() for directory in dirs}
+    allowed = {Path(os.path.abspath(core.expand(directory))) for dirs in manifest['agent_discovery'].values() for directory in dirs}
     paths, keys = set(), set()
     for item in meta['copies']:
         if not isinstance(item, dict) or not isinstance(item.get('path'), str):
             raise ValueError('invalid backup destination')
         path = Path(item['path'])
-        if not path.is_absolute() or path.name != skill or path.parent.resolve() not in allowed or str(path) in paths:
+        if (not path.is_absolute() or path.name != skill or path.parent not in allowed
+                or item.get('discovery_root') != str(path.parent) or redirected_root(path.parent)
+                or str(path) in paths):
             raise ValueError('invalid backup destination')
         paths.add(str(path))
         if item.get('kind') in ('symlink', 'junction'):

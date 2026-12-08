@@ -72,7 +72,7 @@ class FailedInstallStagingRaceTests(unittest.TestCase):
         self.env.update(FAKE_ADD_FAIL='1', **{'FAKE_RACE_' + kind: '1'})
         result = self.install()
         self.assertEqual((result.returncode, result.stderr), (1, ''), result.stdout)
-        self.assertIn('failed: skills install or verification failed', result.stdout)
+        self.assertIn('failed: install destination already exists', result.stdout)
         foreign = self.home / '.codex/skills/base'
         if kind == 'DEST':
             self.assertEqual((foreign / 'foreign').read_text(), 'other installer')
@@ -83,13 +83,58 @@ class FailedInstallStagingRaceTests(unittest.TestCase):
             self.assertTrue(os.path.samefile(target.parent, self.home / '.agents/skills'))
         self.assertFalse((self.home / '.agents/skills/base').exists())
         self.assertFalse((self.home / 'state/state.json').exists())
-        self.assertEqual(len([c for c in self.calls() if c[:2] == ['skills', 'add']]), 1)
+        self.assertEqual(len([c for c in self.calls() if c[:2] == ['skills', 'add']]), 0)
 
     def test_failed_install_preserves_directory_created_during_staging(self):
         self.check_staging_race('DEST')
 
     def test_failed_install_preserves_junction_created_during_staging(self):
         self.check_staging_race('LINK')
+
+
+class RedirectedAncestorTests(unittest.TestCase):
+    setUp = test_staging.StagedInstallTests.setUp
+    write_manifest = test_staging.StagedInstallTests.write_manifest
+    install = test_staging.StagedInstallTests.install
+    calls = test_staging.StagedInstallTests.calls
+
+    def redirect(self, link, target):
+        try:
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(target), str(link))
+            else:
+                link.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            self.skipTest('directory link unavailable: ' + str(error))
+
+    def test_install_rejects_redirected_ancestor(self):
+        outside = self.home / 'outside'
+        (outside / 'skills').mkdir(parents=True)
+        self.redirect(self.home / '.agents', outside)
+        result = self.install()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse((outside / 'skills/base').exists())
+        self.assertFalse(any(c[:2] == ['skills', 'add'] for c in self.calls()))
+
+    def test_restore_rejects_redirected_ancestor(self):
+        from unittest import mock
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.remove, str(CLI.parent))
+        from rtb_design import backup, core
+        self.assertEqual(self.install().returncode, 0)
+        record = json.loads((self.home / 'state/state.json').read_text())['deps']['base']
+        outside = self.home / 'outside'
+        (outside / 'skills/base').mkdir(parents=True)
+        sentinel = outside / 'skills/base/sentinel'
+        sentinel.write_text('foreign')
+        with mock.patch.object(core, 'HOME', self.home), mock.patch.object(core, 'STATE', self.home / 'state'):
+            stamp = backup.create('base', record)
+            (self.home / '.agents').rename(self.home / 'original-agents')
+            self.redirect(self.home / '.agents', outside)
+            with self.assertRaises(ValueError):
+                backup.restore('base', stamp, self.manifest, 'base', record['paths'])
+        self.assertEqual(sentinel.read_text(), 'foreign')
 
 
 class JunctionRootTests(unittest.TestCase):
@@ -448,7 +493,7 @@ class HashCompatibilityTests(unittest.TestCase):
         meta = json.loads(meta_path.read_text())
         original = meta['copies'][0]
         shutil.copytree(meta_path.parent / original['key'], meta_path.parent / '1')
-        other = dict(original, path=str(second), key='1')
+        other = dict(original, path=str(second), discovery_root=str(second.parent), key='1')
         meta['copies'].append(other)
         meta['record']['paths'].append(str(second))
         original['hash'] = 'a' * 64
