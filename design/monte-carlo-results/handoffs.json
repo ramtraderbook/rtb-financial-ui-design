@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chosen": "01-risk-summary.html",
+  "handoffs": {
+    "01-risk-summary.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-08T21:21:21.633Z",
+      "startedAt": "2026-12-08T21:21:23.855Z",
+      "implementedAt": "2026-12-08T21:24:14.000Z",
+      "feature": "odd/tasks/rtb-financial-ui-design.md",
+      "note": "Synthetic fixture app (fixtures/monte-carlo-app): metrics computed from data/simulation.json by src/summary.js; node --test 3/3; verified at 1440 and 390 px, no overflow.",
+      "previewUrl": "http://127.0.0.1:58731/"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monte Carlo · Risk summary</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./src/app.js"></script>
+</head>
+<body>
+<main>
+  <header class="page-header">
+    <div><p class="eyebrow">RTB · Research workspace / example</p><h1>Monte Carlo risk summary</h1><p class="intro">Read the downside before interpreting the range.</p></div>
+    <p class="badge">Synthetic example data · not live</p>
+  </header>
+  <p id="error" role="alert" hidden>Unable to load the synthetic example data.</p>
+  <div class="layout" id="results" hidden>
+    <section aria-label="Risk overview">
+      <div class="panel lead">
+        <h2 class="eyebrow">Terminal loss frequency</h2>
+        <p class="number" id="loss-frequency"></p>
+        <p id="loss-description"></p>
+        <dl class="metrics">
+          <div><dt>Starting balance</dt><dd id="starting"></dd></div>
+          <div><dt>Median terminal balance</dt><dd id="median"></dd></div>
+          <div><dt>Simulation horizon</dt><dd id="horizon"></dd></div>
+        </dl>
+        <p class="note">A tiny illustrative sample, not an estimate of real-world risk.</p>
+      </div>
+      <div class="extremes">
+        <section class="panel"><h2 class="eyebrow">Worst terminal balance</h2><p class="extreme loss" id="worst"></p><p id="worst-change"></p></section>
+        <section class="panel"><h2 class="eyebrow">Best terminal balance</h2><p class="extreme" id="best"></p><p id="best-change"></p></section>
+      </div>
+      <section class="panel detail"><h2>Terminal percentiles</h2><p class="note">Nearest rank; these are observed terminal balances, not confidence intervals.</p><p id="percentiles"></p><p id="drawdown" hidden></p></section>
+    </section>
+    <aside class="panel"><h2>Outcome ledger</h2><p class="note">Simulated paths, ordered by terminal balance. Amounts in USD.</p>
+      <div class="table-wrap"><table aria-label="Synthetic terminal outcomes"><thead><tr><th scope="col">Path</th><th scope="col">Terminal</th><th scope="col">Change</th></tr></thead><tbody id="ledger"></tbody></table></div>
+      <p class="note">Loss means terminal balance strictly below the starting balance.</p>
+    </aside>
+  </div>
+  <footer>Illustrative fixture · USD · No trading or live connection</footer>
+</main>
+</body></html>

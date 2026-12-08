@@ -1,0 +1,7 @@
+{
+  "synthetic": true,
+  "currency": "USD",
+  "startingCapital": 100000,
+  "horizonSteps": 2,
+  "terminalValues": [80000, 90000, 100000, 110000, 130000]
+}
