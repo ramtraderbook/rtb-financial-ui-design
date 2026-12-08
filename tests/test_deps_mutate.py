@@ -224,10 +224,10 @@ class MutationTests(unittest.TestCase):
             data = json.loads(meta.read_text())
             data['copies'][0]['hash'] = 'legacy'
             meta.write_text(json.dumps(data))
-            before = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p != home / 'state/lock'}
+            before = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file()}
             result = subprocess.run([sys.executable, str(CLI), 'rollback', 'base', '--to', meta.parent.name, '--offline'], env=env, capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (1, '', 'rollback failed: legacy backup verification requires network; rerun without --offline\n'))
-            self.assertEqual(before, {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p != home / 'state/lock'})
+            self.assertEqual(before, {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file()})
 
     def test_update_rejects_one_unchanged_copy(self):
         from types import SimpleNamespace

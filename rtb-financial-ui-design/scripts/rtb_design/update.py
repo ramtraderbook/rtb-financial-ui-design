@@ -221,7 +221,7 @@ def update(manifest, args):
     return {'actions': actions}, int(failed)
 
 
-def rollback(manifest, args):
+def rollback(manifest, args, preflight=False):
     deps = {d['id']: d for d in manifest['dependencies']}
     if not args.id:
         return {'actions': [{'id': ident, 'status': ', '.join(backup.available(ident))} for ident in deps if backup.available(ident)]}, 0
@@ -244,6 +244,8 @@ def rollback(manifest, args):
             if any(not isinstance(item.get('hash'), str) or not item['hash'].startswith('v2:')
                    for item in meta.get('copies', []) if isinstance(item, dict) and 'key' in item):
                 raise ValueError('legacy backup verification requires network; rerun without --offline')
+        if preflight:
+            return None, None
         current = backup.create(args.id, record, dep['skill'])
         restore_info = {}
         restored = backup.restore(args.id, stamp, manifest, dep['skill'], record.get('paths', []), restore_info)

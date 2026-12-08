@@ -43,6 +43,19 @@ def main():
         from .lock import Lock, Locked
         from . import mutate
         try:
+            if args.operation == 'rollback' and args.offline and not args.dry_run:
+                from . import update
+                core.state_file(strict=True)
+                manifest = core.load(core.MANIFEST, {})
+                if manifest.get('dependencies'):
+                    output, code = update.rollback(manifest, args, preflight=True)
+                    legacy_error = 'rollback failed: legacy backup verification requires network; rerun without --offline'
+                    if output and output.get('error') == legacy_error:
+                        if args.json:
+                            print(json.dumps(output, indent=2), flush=True)
+                        else:
+                            print(legacy_error, file=sys.stderr)
+                        return code
             with (nullcontext() if args.dry_run else Lock()):
                 core.state_file(strict=True)
                 manifest = core.load(core.MANIFEST, {})
