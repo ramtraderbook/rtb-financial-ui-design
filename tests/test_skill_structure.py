@@ -79,6 +79,18 @@ class SkillStructureTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex(path.read_text(encoding='utf-8'), r'\bT\d+\b')
 
+    def test_proposal_discovery_and_critique_gates(self):
+        skill = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        steps = skill.split('## Execution Steps', 1)[1].split('## Output Contract', 1)[0].lower()
+        self.assertLess(steps.index('data-contract discovery'), steps.index('present three'))
+        self.assertLess(steps.index('self-critique gate'), steps.index('present three'))
+
+    def test_native_canvas_location_and_server_rule(self):
+        integration = (SKILL / 'references/gentle-design-integration.md').read_text(encoding='utf-8').lower()
+        self.assertIn('<session cwd>/design/<slug>/', integration)
+        self.assertIn('worktrees are for implementation only', integration)
+        self.assertIn('never start ad-hoc http servers when `gentle_design` is available', integration)
+
     def test_skill_is_compact_and_style_neutral(self):
         text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
         self.assertLess(len(text.splitlines()), 250)
