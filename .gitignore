@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 .rtb-state/
 .scratch/
+.playwright-mcp/
