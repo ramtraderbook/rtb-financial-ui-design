@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Install or remove this skill's discovery links and command shims."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
 import stat
 import sys
 import tempfile
-
 
 SKILL = Path(__file__).resolve().parent.parent
 NAME = SKILL.name
@@ -21,6 +22,21 @@ def redirected(path):
     return False
 
 
+def publish(path, data, executable=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            file.write(data)
+        if executable:
+            temporary.chmod(0o755)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='Show changes without applying them')
@@ -30,48 +46,52 @@ def main():
     home = Path(os.environ.get('RTB_UI_DESIGN_USER_HOME') or Path.home()).expanduser()
     bindir = args.bin_dir.expanduser() if args.bin_dir else home / 'bin'
     links = [home / root / 'skills' / NAME for root in ('.agents', '.claude')]
+    record_path = home / '.rtb-financial-ui-design' / 'install-record.json'
+    try:
+        record = json.loads(record_path.read_text(encoding='utf-8'))
+        if not isinstance(record, dict) or not all(isinstance(record.get(k), dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in record[k].items()) for k in ('shims', 'links')):
+            raise ValueError('invalid record')
+    except (OSError, ValueError, UnicodeError):
+        record = {'shims': {}, 'links': {}}
     script = SKILL / 'scripts' / 'rtb_design_deps.py'
-    python = 'python' if os.name == 'nt' else 'python3'
-    shims = {bindir / 'rtb-design-deps': '#!/bin/sh\nexec ' + python + ' ' + shlex.quote(str(script)) + ' "$@"\n'}
+    shell = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' "$@"\n'
+    shims = {bindir / 'rtb-design-deps': shell.encode('utf-8')}
+    previous = {bindir / 'rtb-design-deps': shell.encode('utf-8')}
     if os.name == 'nt':
-        python_cmd = 'python'
+        python_cmd = sys.executable.replace('%', '%%')
         script_cmd = str(script).replace('%', '%%')
-        shims[bindir / 'rtb-design-deps.cmd'] = (
-            '@echo off\r\nsetlocal\r\n'
-            'for /f "tokens=2 delims=:" %%c in (\'chcp\') do set "oldcp=%%c"\r\n'
-            'chcp 65001 >nul\r\n"' + python_cmd + '" "' + script_cmd + '" %*\r\n'
-            'set "result=%errorlevel%"\r\nchcp %oldcp% >nul\r\nexit /b %result%\r\n'
-        )
+        cmd = ('@echo off\r\nsetlocal\r\n'
+               'for /f "tokens=2 delims=:" %%c in (\'chcp\') do set "oldcp=%%c"\r\n'
+               'chcp 65001 >nul\r\n"' + python_cmd + '" "' + script_cmd + '" %*\r\n'
+               'set "result=%errorlevel%"\r\nchcp %oldcp% >nul\r\nexit /b %result%\r\n')
+        path = bindir / 'rtb-design-deps.cmd'
+        shims[path] = cmd.encode('utf-8')
+        previous[path] = ('@echo off\r\n"' + sys.executable + '" "' + str(script) + '" %*\r\n').encode('utf-8')
+    if args.uninstall:
+        for path in record['shims']:
+            shims.setdefault(Path(path), None)
+        for path, target in record['links'].items():
+            if target == str(SKILL) and Path(path) not in links:
+                links.append(Path(path))
 
-    # Validate all destinations before changing any of them.
-    if os.path.lexists(bindir) and not bindir.is_dir():
-        raise ValueError(f'refusing non-directory shim directory: {bindir}')
-    for link in links:
-        for ancestor in link.parent.parents:
+    # Check every ancestor before creating anything, including absent destinations.
+    for directory in [bindir, record_path.parent] + [link.parent for link in links] + [path.parent for path in shims]:
+        for ancestor in (directory, *directory.parents):
             if redirected(ancestor):
-                raise ValueError(f'refusing redirected discovery ancestor: {ancestor}')
-        if redirected(link.parent):
-            raise ValueError(f'refusing redirected discovery ancestor: {link.parent}')
+                raise ValueError(f'refusing redirected ancestor: {ancestor}')
+            if os.path.lexists(ancestor) and not ancestor.is_dir():
+                raise ValueError(f'refusing non-directory {"shim directory" if ancestor == bindir else "ancestor"}: {ancestor}')
+    for link in links:
         is_link = link.is_symlink() or (os.name == 'nt' and os.path.lexists(link)
             and os.lstat(link).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
         if os.path.lexists(link) and (not is_link or link.resolve() != SKILL):
             raise ValueError(f'refusing foreign link or directory: {link}')
-    legacy = set()
     for path, content in shims.items():
         if os.path.lexists(path):
-            data = path.read_bytes() if not path.is_symlink() and path.is_file() else b''
-            try:
-                if path.suffix == '.cmd':
-                    prefix, suffix = content.split('"python"', 1)
-                    interpreter = data.decode('utf-8').removeprefix(prefix).split('"', 2)[1]
-                    old = prefix + '"' + interpreter + '"' + suffix if not any(c in interpreter.replace('%%', '') for c in '%\r\n') else ''
-                else:
-                    interpreter = shlex.split(data.decode('utf-8').split('\nexec ', 1)[1])[0]
-                    old = content.replace('exec ' + python + ' ', 'exec ' + shlex.quote(interpreter) + ' ', 1)
-                if os.path.isabs(interpreter.replace('%%', '%')) and data == old.encode('utf-8') and data != content.encode('utf-8'):
-                    legacy.add(path)
-            except (ValueError, IndexError, UnicodeError): pass
-            if data != content.encode('utf-8') and path not in legacy: raise ValueError(f'refusing foreign shim: {path}')
+            data = path.read_bytes() if not redirected(path) and path.is_file() else None
+            digest = hashlib.sha256(data).hexdigest() if data is not None else None
+            if data is None or not (data == content or data == previous.get(path) or digest == record['shims'].get(str(path))):
+                raise ValueError(f'refusing foreign shim: {path}')
 
     for link in links:
         print(f'{"remove" if args.uninstall else "link"}: {link}')
@@ -83,13 +103,16 @@ def main():
                     os.rmdir(link)
                 else:
                     link.unlink()
-        elif not os.path.lexists(link):
-            link.parent.mkdir(parents=True, exist_ok=True)
-            if os.name == 'nt':
-                import _winapi
-                _winapi.CreateJunction(str(SKILL), str(link))
-            else:
-                link.symlink_to(SKILL, target_is_directory=True)
+            record['links'].pop(str(link), None)
+        else:
+            if not os.path.lexists(link):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                if os.name == 'nt':
+                    import _winapi
+                    _winapi.CreateJunction(str(SKILL), str(link))
+                else:
+                    link.symlink_to(SKILL, target_is_directory=True)
+            record['links'][str(link)] = str(SKILL)
     for path, content in shims.items():
         print(f'{"remove" if args.uninstall else "write"}: {path}')
         if args.dry_run:
@@ -97,20 +120,15 @@ def main():
         if args.uninstall:
             if os.path.lexists(path):
                 path.unlink()
+            record['shims'].pop(str(path), None)
         else:
-            if not path.exists() or path in legacy:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = None
-                try:
-                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
-                        temporary = Path(file.name)
-                        file.write(content.encode('utf-8'))
-                    if path.suffix != '.cmd': temporary.chmod(0o755)
-                    os.replace(temporary, path)
-                finally:
-                    if temporary is not None and temporary.exists(): temporary.unlink()
+            if not path.exists() or path.read_bytes() != content:
+                publish(path, content, path.suffix != '.cmd')
             if path.suffix != '.cmd':
                 path.chmod(0o755)
+            record['shims'][str(path)] = hashlib.sha256(content).hexdigest()
+    if not args.dry_run:
+        publish(record_path, (json.dumps(record, indent=2, sort_keys=True) + '\n').encode('utf-8'))
     return 0
 
 

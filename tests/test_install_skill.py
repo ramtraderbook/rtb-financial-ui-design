@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -129,19 +131,18 @@ class InstallSkillTests(unittest.TestCase):
                 '--bin-dir', str(self.bin), *args], env=self.env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             if not args:
-                self.assertEqual(shim.read_bytes(), before)
+                self.assertNotEqual(shim.read_bytes(), before)
         self.assertFalse(shim.exists())
 
     def test_legacy_shim_reinstall_uninstall_and_foreign_rejection(self):
         import shlex
         self.bin.mkdir(); shim = self.bin / 'rtb-design-deps'
         legacy = '#!/bin/sh\nexec ' + shlex.quote(str(self.home / 'missing python')) + ' ' + shlex.quote(str(SKILL / 'scripts' / 'rtb_design_deps.py')) + ' "$@"\n'
-        for suffix, args in (('; echo bad\n', ()), ('', ()), ('', ('--uninstall',))):
-            shim.write_bytes((legacy + suffix).encode()); result = self.run_install(*args)
-            self.assertEqual(result.returncode, 1 if suffix else 0, result.stderr)
-            if suffix: self.assertEqual(shim.read_bytes(), (legacy + suffix).encode())
-            elif args: self.assertFalse(shim.exists())
-            else: self.assertNotEqual(shim.read_bytes(), legacy.encode())
+        for args in ((), ('--uninstall',)):
+            shim.write_bytes(legacy.encode()); result = self.run_install(*args)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(shim.read_bytes(), legacy.encode())
+            self.assertFalse(self.links[0].exists())
 
     def test_failed_publication_does_not_leave_shim(self):
         code = ('import os,runpy,sys; '
@@ -176,7 +177,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')'''
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
     def test_junctions_without_path_is_junction(self):
-        code = ('import pathlib,runpy,sys; del pathlib.Path.is_junction; '
+        code = ('import pathlib,runpy,sys; '
+                'hasattr(pathlib.Path, "is_junction") and delattr(pathlib.Path, "is_junction"); '
                 'sys.argv[0]=sys.argv.pop(1); runpy.run_path(sys.argv[0], run_name="__main__")')
         for args in ((), (), ('--uninstall',)):
             result = subprocess.run([sys.executable, '-B', '-c', code, str(SCRIPT),
@@ -191,6 +193,72 @@ runpy.run_path(sys.argv[0], run_name='__main__')'''
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(shim.stat().st_mode & 0o111)
+        result = subprocess.run([str(shim), '--help'], env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('usage:', result.stdout)
+
+    def test_record_hashes_and_interpreter(self):
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shim = self.bin / 'rtb-design-deps'
+        self.assertIn(sys.executable.encode(), shim.read_bytes())
+        record = json.loads((self.home / '.rtb-financial-ui-design' / 'install-record.json').read_text())
+        self.assertEqual(record['shims'][str(shim)], hashlib.sha256(shim.read_bytes()).hexdigest())
+        for link in self.links:
+            self.assertEqual(record['links'][str(link)], str(SKILL))
+
+    def test_corrupt_record_rejects_different_interpreter_shim(self):
+        import shlex
+        self.bin.mkdir()
+        shim = self.bin / 'rtb-design-deps'
+        data = ('#!/bin/sh\nexec ' + shlex.quote(str(self.home / 'other-python')) + ' ' + shlex.quote(str(SKILL / 'scripts' / 'rtb_design_deps.py')) + ' "$@"\n').encode()
+        shim.write_bytes(data)
+        state = self.home / '.rtb-financial-ui-design'
+        state.mkdir()
+        (state / 'install-record.json').write_text('{broken')
+        for args in ((), ('--uninstall',)):
+            result = self.run_install(*args)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, '')
+            self.assertEqual(shim.read_bytes(), data)
+            self.assertFalse(self.links[0].exists())
+
+    def test_uninstall_removes_recorded_other_bin(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        other = self.home / 'other-bin'
+        result = subprocess.run([sys.executable, str(SCRIPT), '--bin-dir', str(other), '--uninstall'], env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.bin / 'rtb-design-deps').exists())
+        record = json.loads((self.home / '.rtb-financial-ui-design' / 'install-record.json').read_text())
+        self.assertEqual(record, {'shims': {}, 'links': {}})
+
+    def test_non_directory_discovery_ancestor_is_preflighted(self):
+        (self.home / '.claude').write_text('keep')
+        result = self.run_install()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual((self.home / '.claude').read_text(), 'keep')
+        self.assertFalse(self.links[0].exists())
+        self.assertFalse(self.bin.exists())
+
+    def test_previous_template_migrates(self):
+        import shlex
+        self.bin.mkdir()
+        shim = self.bin / 'rtb-design-deps'
+        old = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(SKILL / 'scripts' / 'rtb_design_deps.py')) + ' "$@"\n'
+        shim.write_bytes(old.encode())
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_install('--uninstall').returncode, 0)
+        self.assertFalse(shim.exists())
+
+    def test_failed_write_retry_and_uninstall(self):
+        self.test_failed_write_does_not_publish_partial_shim()
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_install('--uninstall')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.bin / 'rtb-design-deps').exists())
 
     def test_refuse_foreign_shim(self):
         self.bin.mkdir()
