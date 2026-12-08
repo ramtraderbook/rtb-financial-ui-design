@@ -40,6 +40,77 @@ class InstallSkillTests(unittest.TestCase):
                 self.assertFalse(link.exists())
             self.assertFalse((self.bin / 'rtb-design-deps').exists())
 
+    def test_relative_bin_uninstall_from_other_directory(self):
+        a, b = self.home / 'a', self.home / 'b'
+        a.mkdir(); b.mkdir()
+        command = [sys.executable, str(SCRIPT), '--bin-dir', 'relative-bin']
+        result = subprocess.run(command, cwd=a, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shim = a / 'relative-bin' / 'rtb-design-deps'
+        self.assertTrue(shim.exists())
+        record = json.loads((self.home / '.rtb-financial-ui-design' / 'install-record.json').read_text())
+        self.assertTrue(all(os.path.isabs(p) for group in record.values() for p in group))
+        result = subprocess.run(command + ['--uninstall'], cwd=b, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(shim.exists())
+        if os.name == 'nt':
+            self.assertFalse(shim.with_suffix('.cmd').exists())
+
+    def test_unrecorded_links_are_preserved_then_adopted(self):
+        for link in self.links:
+            link.parent.mkdir(parents=True)
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(SKILL), str(link))
+            else:
+                link.symlink_to(SKILL, target_is_directory=True)
+        result = self.run_install('--uninstall')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('not recorded', result.stdout + result.stderr)
+        self.assertTrue(all(link.exists() for link in self.links))
+        self.assertEqual(self.run_install().returncode, 0)
+        self.assertEqual(self.run_install('--uninstall').returncode, 0)
+        self.assertTrue(all(not link.exists() for link in self.links))
+
+    def test_relative_record_entries_are_ignored(self):
+        state = self.home / '.rtb-financial-ui-design'
+        state.mkdir()
+        (state / 'install-record.json').write_text(json.dumps({'shims': {'relative/shim': 'hash'}, 'links': {'relative/link': str(SKILL)}}))
+        result = self.run_install('--uninstall')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((state / 'install-record.json').read_text()), {'shims': {}, 'links': {}})
+
+    def test_relative_redirected_bin_is_refused(self):
+        outside = self.home / 'outside'
+        outside.mkdir()
+        redirect = self.home / 'redirect'
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(redirect))
+        else:
+            redirect.symlink_to(outside, target_is_directory=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), '--bin-dir', 'redirect/bin'], cwd=self.home, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('refusing redirected ancestor', result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows CMD behavior')
+    def test_previous_cmd_template_migrates(self):
+        self.bin.mkdir()
+        shim = self.bin / 'rtb-design-deps.cmd'
+        python_cmd = sys.executable.replace('%', '%%')
+        script_cmd = str(SKILL / 'scripts' / 'rtb_design_deps.py').replace('%', '%%')
+        old = ('@echo off\r\nsetlocal\r\n'
+               'for /f "tokens=2 delims=:" %%c in (\'chcp\') do set "oldcp=%%c"\r\n'
+               'chcp 65001 >nul\r\n"' + python_cmd + '" "' + script_cmd + '" %*\r\n'
+               'set "result=%errorlevel%"\r\nchcp %oldcp% >nul\r\nexit /b %result%\r\n')
+        shim.write_bytes(old.encode('utf-8'))
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(shim.read_bytes().startswith(b'@echo off\r\nsetlocal DisableDelayedExpansion\r\n'))
+        self.assertEqual(self.run_install('--uninstall').returncode, 0)
+        self.assertFalse(shim.exists())
+
     def test_dry_run_does_not_create(self):
         result = self.run_install('--dry-run')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -92,12 +163,12 @@ class InstallSkillTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows CMD behavior')
     def test_cmd_runs_from_unicode_and_literal_percent_checkout(self):
         import shutil
-        checkout = self.home / 'diseño %TEMP%'
+        checkout = self.home / 'diseño %TEMP% !missing!'
         shutil.copytree(SKILL, checkout)
         script = checkout / 'scripts' / 'install_skill.py'
         result = subprocess.run([sys.executable, str(script), '--bin-dir', str(self.bin)], env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = subprocess.run([str(self.bin / 'rtb-design-deps.cmd'), '--help'], env=self.env, text=True, capture_output=True)
+        result = subprocess.run(['cmd', '/v:on', '/d', '/c', str(self.bin / 'rtb-design-deps.cmd'), '--help'], env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('usage:', result.stdout)
         self.assertEqual(result.stderr, '')

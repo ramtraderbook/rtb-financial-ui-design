@@ -43,8 +43,8 @@ def main():
     parser.add_argument('--uninstall', action='store_true', help='Remove this skill’s links and shims')
     parser.add_argument('--bin-dir', type=Path, help='Shim directory (default: ~/bin)')
     args = parser.parse_args()
-    home = Path(os.environ.get('RTB_UI_DESIGN_USER_HOME') or Path.home()).expanduser()
-    bindir = args.bin_dir.expanduser() if args.bin_dir else home / 'bin'
+    home = Path(os.path.abspath(Path(os.environ.get('RTB_UI_DESIGN_USER_HOME') or Path.home()).expanduser()))
+    bindir = Path(os.path.abspath(args.bin_dir.expanduser() if args.bin_dir else home / 'bin'))
     links = [home / root / 'skills' / NAME for root in ('.agents', '.claude')]
     record_path = home / '.rtb-financial-ui-design' / 'install-record.json'
     try:
@@ -53,6 +53,8 @@ def main():
             raise ValueError('invalid record')
     except (OSError, ValueError, UnicodeError):
         record = {'shims': {}, 'links': {}}
+    for key in ('shims', 'links'):
+        record[key] = {path: value for path, value in record[key].items() if os.path.isabs(path)}
     script = SKILL / 'scripts' / 'rtb_design_deps.py'
     shell = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' "$@"\n'
     shims = {bindir / 'rtb-design-deps': shell.encode('utf-8')}
@@ -60,13 +62,14 @@ def main():
     if os.name == 'nt':
         python_cmd = sys.executable.replace('%', '%%')
         script_cmd = str(script).replace('%', '%%')
-        cmd = ('@echo off\r\nsetlocal\r\n'
+        cmd = ('@echo off\r\nsetlocal DisableDelayedExpansion\r\n'
                'for /f "tokens=2 delims=:" %%c in (\'chcp\') do set "oldcp=%%c"\r\n'
                'chcp 65001 >nul\r\n"' + python_cmd + '" "' + script_cmd + '" %*\r\n'
                'set "result=%errorlevel%"\r\nchcp %oldcp% >nul\r\nexit /b %result%\r\n')
         path = bindir / 'rtb-design-deps.cmd'
         shims[path] = cmd.encode('utf-8')
-        previous[path] = ('@echo off\r\n"' + sys.executable + '" "' + str(script) + '" %*\r\n').encode('utf-8')
+        previous[path] = (cmd.replace('setlocal DisableDelayedExpansion\r\n', 'setlocal\r\n').encode('utf-8'),
+                          ('@echo off\r\n"' + sys.executable + '" "' + str(script) + '" %*\r\n').encode('utf-8'))
     if args.uninstall:
         for path in record['shims']:
             shims.setdefault(Path(path), None)
@@ -90,10 +93,15 @@ def main():
         if os.path.lexists(path):
             data = path.read_bytes() if not redirected(path) and path.is_file() else None
             digest = hashlib.sha256(data).hexdigest() if data is not None else None
-            if data is None or not (data == content or data == previous.get(path) or digest == record['shims'].get(str(path))):
+            old = previous.get(path)
+            if data is None or not (data == content or data == old or isinstance(old, tuple) and data in old or digest == record['shims'].get(str(path))):
                 raise ValueError(f'refusing foreign shim: {path}')
 
     for link in links:
+        if args.uninstall and record['links'].get(str(link)) != str(SKILL):
+            if os.path.lexists(link):
+                print(f'left (not recorded): {link}')
+            continue
         print(f'{"remove" if args.uninstall else "link"}: {link}')
         if args.dry_run:
             continue
