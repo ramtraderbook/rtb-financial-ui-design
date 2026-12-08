@@ -21,6 +21,8 @@ def main():
         p = sub.add_parser(name, parents=[common])
         if name == 'discover':
             p.add_argument('query')
+        if name == 'check':
+            p.add_argument('ids', nargs='*', metavar='ID', help='dependency IDs to check (default: all)')
         if name == 'install':
             p.add_argument('--include', action='append', default=[], metavar='ID')
             p.add_argument('--accept-unreviewed', action='store_true')
@@ -75,16 +77,22 @@ def main():
     if not manifest.get('dependencies'):
         print('Invalid dependency manifest', file=sys.stderr)
         return 2
+    if args.operation == 'check' and args.ids:
+        unknown = set(args.ids) - {d['id'] for d in manifest['dependencies']}
+        if unknown:
+            print('unknown dependency: ' + ', '.join(sorted(unknown)), file=sys.stderr)
+            return 2
+        manifest = dict(manifest, dependencies=[d for d in manifest['dependencies'] if d['id'] in args.ids])
     entries = core.inventory(manifest, args.project)
-    missing = any(e['state'] == 'missing' for e in entries)
-    design_missing = any(d['owner'] == 'rtb-financial-ui-design' and d['priority'] == 'base' and e['state'] == 'missing' for d, e in zip(manifest['dependencies'], entries))
+    missing = any(e['state'] in ('missing', 'incomplete') for e in entries)
+    design_missing = any(d['owner'] == 'rtb-financial-ui-design' and d['priority'] == 'base' and e['state'] in ('missing', 'incomplete') for d, e in zip(manifest['dependencies'], entries))
     warnings = [e['id'] for d, e in zip(manifest['dependencies'], entries) if d['owner'] == 'rtb-financial-ui-audit' and d['priority'] == 'base' and e['state'] in ('shared-audit', 'not-configured')]
     output = {'dependencies': entries}
     exit_code = 0
     if args.operation == 'status':
         exit_code = int(missing)
     elif args.operation == 'check':
-        output['dependencies'] = core.check(manifest, entries, args.offline, args.max_age)
+        output['dependencies'] = core.check(manifest, entries, args.offline, args.max_age, args.dry_run)
     elif args.operation == 'doctor':
         versions = {}
         for name in ('python', 'git', 'node', 'npx'):

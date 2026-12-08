@@ -58,14 +58,13 @@ class SkillStructureTests(unittest.TestCase):
         match = re.search(r'\{([^}]+)\}', main_help)
         self.assertIsNotNone(match)
         commands = set(match.group(1).split(','))
-        flags = set()
-        for command in commands:
-            flags.update(re.findall(r'--[a-z][a-z-]+', help_for(command)))
+        flags = {command: set(re.findall(r'--[a-z][a-z-]+', help_for(command))) for command in commands}
         for path in (SKILL / 'SKILL.md', SKILL / 'references/maintenance.md'):
             text = path.read_text(encoding='utf-8')
-            with self.subTest(path=path):
-                self.assertEqual(set(re.findall(r'rtb-design-deps\s+([a-z][a-z-]*)', text)) - commands, set())
-                self.assertEqual(set(re.findall(r'--[a-z][a-z-]+', text)) - flags, set())
+            for command, arguments in re.findall(r'rtb-design-deps\s+([a-z][a-z-]*)([^`\n;]*)', text):
+                with self.subTest(path=path, command=command, arguments=arguments):
+                    self.assertIn(command, commands)
+                    self.assertEqual(set(re.findall(r'--[a-z][a-z-]+', arguments)) - flags[command], set())
 
     def test_readonly_and_nonnative_fallback_are_explicit(self):
         skill = (SKILL / 'SKILL.md').read_text(encoding='utf-8')

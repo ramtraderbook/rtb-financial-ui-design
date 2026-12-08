@@ -218,11 +218,18 @@ def inventory(manifest, project=None):
         if active:
             paths.append(active)
         owner = dep['owner']
-        present = bool(paths)
+        if dep['type'] == 'skill':
+            from .mutate import verify
+            valid = [p for p in paths if (Path(p) / 'SKILL.md').is_file() and
+                     (dep.get('verify_method') != 'frontmatter' or verify(Path(p), dep['skill']))]
+        else:
+            valid = paths
+        incomplete = bool(paths) and not valid
+        present = bool(valid)
         baseline = saved.get(dep['id'], {}).get('installed_hash')
         baseline = baseline if isinstance(baseline, str) and re.fullmatch(r'v2:[0-9a-f]{64}', baseline) else None
-        modified = present and baseline and folder_hash(Path(paths[0])) != baseline
-        state = ('locally-modified' if modified else 'gentle-managed' if present and owner == 'gentle-shell'
+        modified = present and baseline and folder_hash(Path(valid[0])) != baseline
+        state = ('incomplete' if incomplete else 'locally-modified' if modified else 'gentle-managed' if present and owner == 'gentle-shell'
                  else 'installed' if present else 'optional-absent' if dep['priority'] == 'optional'
                  else 'shared-audit' if owner == 'rtb-financial-ui-audit' else 'missing')
         entry = lock.get(dep['skill'], {})
@@ -300,10 +307,15 @@ def audit_check(audit, offline, max_age):
         return None, 'audit CLI failed: invalid JSON', reason
 
 
-def check(manifest, entries, offline, max_age):
+def check(manifest, entries, offline, max_age, dry_run=False):
     cache = load(STATE / 'checks.json', {})
     dirty = False
-    delegated, audit_error, audit_reason = audit_check(audit_command(), offline, max_age)
+    if dry_run:
+        for dep, entry in zip(manifest['dependencies'], entries):
+            entry['update_status'] = 'would check' if dep['owner'] in ('rtb-financial-ui-design', 'rtb-financial-ui-audit') else 'report-only'
+        return entries
+    delegated, audit_error, audit_reason = (audit_check(audit_command(), offline, max_age)
+        if any(d['owner'] == 'rtb-financial-ui-audit' for d in manifest['dependencies']) else (None, None, None))
     for dep, entry in zip(manifest['dependencies'], entries):
         owner = dep['owner']
         if owner == 'gentle-shell':

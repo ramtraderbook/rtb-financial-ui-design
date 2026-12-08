@@ -29,6 +29,8 @@ def verify(path, name):
 def install(manifest, args):
     entries = core.inventory(manifest, args.project)
     detected = [a for a, p in [('codex', '.codex'), ('claude-code', '.claude'), ('pi', '.pi')] if (core.HOME / p).exists()]
+    if (core.HOME / '.gentle-shell').exists() and 'codex' not in detected:
+        detected.append('codex')
     results = []
     failed = False
     state = core.load(core.STATE / 'state.json', {})
@@ -52,6 +54,10 @@ def install(manifest, args):
             results.append({'id': ident, 'status': 'report-only'})
             continue
         note = 'authorization required' if dep.get('requires_authorization') else None
+        if entry.get('state') == 'incomplete':
+            results.append({'id': ident, 'status': 'failed: incomplete installation', 'note': note})
+            failed = True
+            continue
         if entry['paths']:
             results.append({'id': ident, 'status': 'already installed', 'note': note})
             continue

@@ -54,7 +54,9 @@ class CoreTests(unittest.TestCase):
             manifest = json.loads((ROOT / 'rtb-financial-ui-design/config/dependencies.json').read_text(encoding='utf-8'))
             for dep in manifest['dependencies']:
                 if dep['priority'] == 'base':
-                    (home / '.agents/skills' / dep['skill']).mkdir(parents=True, exist_ok=True)
+                    path = home / '.agents/skills' / dep['skill']
+                    path.mkdir(parents=True, exist_ok=True)
+                    (path / 'SKILL.md').write_text('---\nname: ' + dep['skill'] + '\n---\n', encoding='utf-8')
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=str(home), RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_AUDIT_CMD='')
             for command in ('status', 'doctor'):
                 result = subprocess.run([sys.executable, str(CLI), command, '--offline', '--json'], env=env, capture_output=True, text=True)
@@ -101,7 +103,9 @@ class CoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
             for name in ('financial-ui-patterns', 'financial-ui-styles', 'dashboard-design'):
-                (home / '.agents/skills' / name).mkdir(parents=True)
+                path = home / '.agents/skills' / name
+                path.mkdir(parents=True)
+                (path / 'SKILL.md').write_text('---\nname: ' + name + '\n---\n', encoding='utf-8')
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=str(home), RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_AUDIT_CMD='')
             result = subprocess.run([sys.executable, str(CLI), 'doctor', '--offline', '--json'], env=env, capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stderr), (0, ''))
@@ -161,9 +165,10 @@ class CoreTests(unittest.TestCase):
             state = home / 'state'
             skill = home / '.agents/skills/financial-ui-patterns'
             skill.mkdir(parents=True)
-            (skill / 'SKILL.md').write_bytes(b'original')
+            (skill / 'SKILL.md').write_bytes(b'---\nname: financial-ui-patterns\n---\noriginal')
             gentle = home / 'AppData/Local/pnpm/store/v1/links/@/gentle-pi/1/x/node_modules/gentle-pi/skills/design'
             gentle.mkdir(parents=True)
+            (gentle / 'SKILL.md').write_text('native', encoding='utf-8')
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=str(home), RTB_UI_DESIGN_HOME=str(state))
             def status():
                 result = subprocess.run([sys.executable, str(CLI), 'status', '--json'], env=env, capture_output=True, text=True)
@@ -180,8 +185,57 @@ class CoreTests(unittest.TestCase):
             digest = core.folder_hash(skill)
             (state / 'state.json').write_text(json.dumps({'deps': {'financial-ui-patterns': {'installed_hash': digest}}}), encoding='utf-8')
             self.assertEqual(status()['financial-ui-patterns']['state'], 'installed')
-            (skill / 'SKILL.md').write_bytes(b'changed')
+            (skill / 'SKILL.md').write_bytes(b'---\nname: financial-ui-patterns\n---\nchanged')
             self.assertEqual(status()['financial-ui-patterns']['state'], 'locally-modified')
+
+    def test_check_dry_run_and_selection(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            fake = ROOT / 'tests/fixtures/fake_command.py'
+            cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=str(home), RTB_UI_DESIGN_HOME=str(home / 'state'),
+                       RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD=cmd('audit'), FAKE_CALLS=str(home / 'calls'))
+            def run(*args):
+                return subprocess.run([sys.executable, str(CLI), 'check', *args], env=env, capture_output=True, text=True)
+            result = run('--dry-run', 'financial-ui-patterns')
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            self.assertIn('financial-ui-patterns', result.stdout)
+            self.assertIn('would check', result.stdout)
+            self.assertFalse((home / 'calls').exists())
+            self.assertFalse((home / 'state/checks.json').exists())
+            result = run('--json', 'financial-ui-patterns')
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            self.assertEqual([x['id'] for x in json.loads(result.stdout)['dependencies']], ['financial-ui-patterns'])
+            self.assertEqual(len((home / 'calls').read_text().splitlines()), 1)
+            before = (home / 'calls').read_bytes(), (home / 'state/checks.json').read_bytes()
+            result = run('--json', 'not-a-dependency')
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', 'unknown dependency: not-a-dependency\n'))
+            self.assertEqual(before, ((home / 'calls').read_bytes(), (home / 'state/checks.json').read_bytes()))
+
+    def test_incomplete_skill_and_gentle_shell_detection(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            (home / '.gentle-shell').mkdir()
+            skill = home / '.agents/skills/financial-ui-patterns'
+            skill.mkdir(parents=True)
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=str(home), RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_AUDIT_CMD='')
+            def run(*args):
+                return subprocess.run([sys.executable, str(CLI), *args, '--json'], env=env, capture_output=True, text=True)
+            for contents in (None, '---\nname: wrong\n---\n'):
+                if contents:
+                    (skill / 'SKILL.md').write_text(contents, encoding='utf-8')
+                status = run('status')
+                self.assertEqual(next(d for d in json.loads(status.stdout)['dependencies'] if d['id'] == 'financial-ui-patterns')['state'], 'incomplete')
+                doctor = run('doctor', '--offline')
+                self.assertEqual(doctor.returncode, 1)
+                install = run('install', '--dry-run')
+                actions = {a['id']: a['status'] for a in json.loads(install.stdout)['actions']}
+                self.assertIn('incomplete', actions['financial-ui-patterns'])
+                self.assertIn('planned:', actions['dashboard-design'])
+                self.assertIn('codex', actions['dashboard-design'])
+            (skill / 'SKILL.md').write_text('---\nname: financial-ui-patterns\n---\n', encoding='utf-8')
+            status = run('status')
+            self.assertEqual(next(d for d in json.loads(status.stdout)['dependencies'] if d['id'] == 'financial-ui-patterns')['state'], 'installed')
 
     def test_check_cache_offline_unreachable_and_delegation(self):
         with tempfile.TemporaryDirectory() as home:
@@ -270,11 +324,10 @@ class CoreTests(unittest.TestCase):
             before = marker.read_bytes()
             for query in ('-option', 'a' * 81, *(f'x{c}y' for c in '&|<>^%!"()\n')):
                 with self.subTest(query=query):
-                    result = subprocess.run([sys.executable, str(CLI), 'discover', query, '--json'], env=env, capture_output=True, text=True, encoding='utf-8')
+                    result = subprocess.run([sys.executable, str(CLI), 'discover', '--json', '--', query], env=env, capture_output=True, text=True, encoding='utf-8')
                     self.assertEqual(result.returncode, 2)
                     self.assertEqual(result.stdout, '')
-                    if not query.startswith('-'):
-                        self.assertEqual(result.stderr, 'invalid discover query\n')
+                    self.assertEqual(result.stderr, 'invalid discover query\n')
                     self.assertEqual(marker.read_bytes(), before)
 
     def test_discover_rejects_shell_metacharacters(self):
