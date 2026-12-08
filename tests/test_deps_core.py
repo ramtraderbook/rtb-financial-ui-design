@@ -19,9 +19,9 @@ class CoreTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(CLI), 'status', '--json'], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertTrue(any(x['state'] == 'missing' for x in json.loads(result.stdout)['dependencies']))
-            result = subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn('not implemented in this unit', result.stdout)
+            result = subprocess.run([sys.executable, str(CLI), 'install', '--offline'], env=dict(env, RTB_UI_DESIGN_AUDIT_CMD=''), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('skipped: offline', result.stdout)
 
     def test_offline_unknown_and_read_only_boundaries(self):
         with tempfile.TemporaryDirectory() as home:

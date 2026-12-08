@@ -21,10 +21,42 @@ def main():
         p = sub.add_parser(name, parents=[common])
         if name == 'discover':
             p.add_argument('query')
+        if name == 'install':
+            p.add_argument('--include', action='append', default=[], metavar='ID')
+        if name == 'update':
+            p.add_argument('ids', nargs='*')
+            p.add_argument('--force', action='store_true')
+        if name == 'rollback':
+            p.add_argument('id', nargs='?')
+            p.add_argument('--to', metavar='TIMESTAMP')
     args = parser.parse_args()
     if args.operation in ('install', 'update', 'rollback'):
-        print('not implemented in this unit')
-        return 2
+        from contextlib import nullcontext
+        from .lock import Lock, Locked
+        from . import mutate
+        try:
+            with (nullcontext() if args.dry_run else Lock()):
+                manifest = core.load(core.MANIFEST, {})
+                if not manifest.get('dependencies'):
+                    print('Invalid dependency manifest', file=sys.stderr)
+                    return 2
+                if args.operation == 'install':
+                    output, code = mutate.install(manifest, args)
+                else:
+                    from . import update
+                    output, code = (update.update(manifest, args) if args.operation == 'update'
+                                    else update.rollback(manifest, args))
+                if args.json:
+                    print(json.dumps(output, indent=2))
+                else:
+                    for action in output.get('actions', []):
+                        print(f"{action['id']}: {action['status']}" + (f" ({action['note']})" if action.get('note') else ''))
+                    if output.get('error'):
+                        print(output['error'], file=sys.stderr)
+                return code
+        except Locked as error:
+            print(error, file=sys.stderr)
+            return 3
     manifest = core.load(core.MANIFEST, {})
     if not manifest.get('dependencies'):
         print('Invalid dependency manifest', file=sys.stderr)
@@ -88,7 +120,7 @@ def main():
         for row in rows:
             print('  '.join(str(value).ljust(widths[i]) if i < 4 else str(value) for i, value in enumerate(row)))
         if args.operation == 'doctor':
-            print('Tools: ' + ', '.join(f'{k}={v or "unavailable"}' for k, v in output['versions'].items()))
+            print('Tools: ' + ', '.join(f'{k}={"skipped (offline)" if k == "npx" and args.offline else v or "unavailable"}' for k, v in output['versions'].items()))
             print('Agents: ' + ', '.join(f'{k}={"yes" if v else "no"}' for k, v in output['agents'].items()))
             print('Self: ' + ', '.join(f'{k}={"discoverable" if v else "missing"}' for k, v in output['self_discoverable'].items()))
             audit_path = output['audit_path']
