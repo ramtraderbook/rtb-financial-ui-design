@@ -2,7 +2,35 @@
 An orchestrator for financial UI research, visual proposals, iteration and implementation. It preserves financial semantics and delegates final evaluation to `rtb-financial-ui-audit` when available.
 
 ## Install and compatibility
-From the repository root, run `python rtb-financial-ui-design/scripts/install_skill.py` (or `python3` where needed). The bootstrap creates discovery junctions on Windows or symlinks on POSIX and command shims in `~/bin`; add that directory to your PATH. The shims use the absolute interpreter that ran the installer; rerun the installer if that interpreter changes. An install record tracks owned shims and links, and exact previous-release shims using the current interpreter migrate automatically. Use `--bin-dir` to choose another shim directory, `--dry-run` to preview, or `--uninstall` to remove owned links and shims. It refuses foreign destinations and redirected discovery ancestors. Update the skill with `git pull` once a remote is configured (none yet). See [compatibility](references/agent-compatibility.md) for verified discovery.
+Create the discovery directories if needed, then link both `~/.agents/skills/rtb-financial-ui-design` and `~/.claude/skills/rtb-financial-ui-design` to the checked-out `rtb-financial-ui-design` skill directory. Replace `<skill>` with its absolute path. On Windows, run in Command Prompt:
+
+```cmd
+mklink /J "%USERPROFILE%\.agents\skills\rtb-financial-ui-design" "<skill>"
+mklink /J "%USERPROFILE%\.claude\skills\rtb-financial-ui-design" "<skill>"
+```
+
+On Linux or macOS:
+
+```sh
+ln -s "<skill>" "$HOME/.agents/skills/rtb-financial-ui-design"
+ln -s "<skill>" "$HOME/.claude/skills/rtb-financial-ui-design"
+```
+
+Optionally, create a launcher in a directory on your PATH, replacing `<python>` with the absolute path to the Python interpreter and `<skill>` with the absolute skill directory. For POSIX, save this as `rtb-design-deps` and make it executable:
+
+```sh
+#!/bin/sh
+exec "<python>" "<skill>/scripts/rtb_design_deps.py" "$@"
+```
+
+On Windows, save this as `rtb-design-deps.cmd`:
+
+```cmd
+@echo off
+"<python>" "<skill>\scripts\rtb_design_deps.py" %*
+```
+
+Alternatively, run the CLI directly with `python <skill>/scripts/rtb_design_deps.py`. Update the skill with `git pull` once a remote is configured (none yet). See [compatibility](references/agent-compatibility.md) for verified discovery.
 
 ## Use
 Ask naturally:
