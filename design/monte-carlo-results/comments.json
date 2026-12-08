@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "zhzyudrz",
+      "file": "01-risk-summary.html",
+      "selector": "body > main > div > section > div:nth-of-type(1) > div:nth-of-type(1)",
+      "excerpt": "TERMINAL LOSS FREQUENCY",
+      "comment": "funciona el canvas",
+      "createdAt": "2026-12-08T20:44:33.216Z",
+      "status": "resolved",
+      "sentAt": "2026-12-08T20:44:33.259Z",
+      "resolvedAt": "2026-12-08T20:44:41.030Z",
+      "resolution": "Prueba de recepción confirmada en «TERMINAL LOSS FREQUENCY»; no se solicitó ningún cambio visual."
+    }
+  ]
+}

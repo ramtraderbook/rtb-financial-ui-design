@@ -1,0 +1,10 @@
+{
+  "title": "Monte Carlo results",
+  "brief": "Three alternative views of the same synthetic Monte Carlo fixture for risk assessment.",
+  "feature": "odd/tasks/rtb-financial-ui-design.md",
+  "artboards": [
+    {"file": "01-risk-summary.html", "title": "Risk summary", "tradeoff": "Fast risk triage; individual outcomes receive less space.", "width": 1440, "height": 900},
+    {"file": "02-distribution.html", "title": "Outcome distribution", "tradeoff": "Makes every terminal outcome comparable; time evolution is secondary.", "width": 1440, "height": 900},
+    {"file": "03-percentiles.html", "title": "Path percentiles", "tradeoff": "Shows evolution and dispersion; five paths provide very coarse percentiles.", "width": 1440, "height": 900}
+  ]
+}
