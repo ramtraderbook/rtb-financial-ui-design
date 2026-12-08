@@ -1,12 +1,12 @@
 # Proportional workflow
 1. Understand goal, audience, UI, data and constraints.
-2. Preflight relevant tools and permissions.
+2. Preflight relevant tools and permissions: use `rtb-design-deps check --json --max-age 360` for cached update availability (`--offline` without network) and `rtb-design-deps status --json` only for inventory.
 3. Research selected specialists and gaps.
 4. Orchestrate guidance and brief.
 5. Present distinct proposals through native design when appropriate.
 6. Iterate only targeted artboards and preserve alternatives.
 7. Record selection; obtain approval before major implementation.
-8. Implement through native handoff and existing architecture.
+8. Implement through native handoff when available, otherwise use the documented file-contract fallback and existing architecture.
 9. Verify visually and functionally, including accessibility and performance when relevant.
 10. Delegate pertinent final audit, fix within authorization and report remaining issues.
 

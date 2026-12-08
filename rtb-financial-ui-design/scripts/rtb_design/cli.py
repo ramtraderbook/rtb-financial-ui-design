@@ -32,7 +32,8 @@ def main():
             p.add_argument('id', nargs='?')
             p.add_argument('--to', metavar='TIMESTAMP')
     args = parser.parse_args()
-    if args.operation == 'discover' and not re.fullmatch(r'[A-Za-z0-9 ._/@+\-]{1,80}', args.query):
+    if args.operation == 'discover' and (not 1 <= len(args.query) <= 80 or args.query.startswith('-')
+                                          or not all(c.isalpha() or c in '0123456789 ._/@+-' for c in args.query)):
         print('invalid discover query', file=sys.stderr)
         return 2
     if args.operation in ('install', 'update', 'rollback'):

@@ -1,5 +1,5 @@
 # External catalog
-Upstreams are references, not copied knowledge. Verify identity, availability and security before use.
+Upstreams are references, not necessarily the installed distribution source, and are not copied knowledge. For example, impeccable-design-polish and web-design-guidelines are installed from `nexu-io/open-design`. Check `rtb-design-deps status --json` for the actual source and verify identity, availability and security before use.
 
 | Tool | Upstream | Owner | Priority | Contribution and caution |
 | --- | --- | --- | --- | --- |
@@ -22,6 +22,6 @@ Upstreams are references, not copied knowledge. Verify identity, availability an
 | shadcn MCP | https://ui.shadcn.com/docs/mcp | External | Optional | Component discovery; check stack fit |
 | d3-visualization | Resolve upstream via discovery | External | Optional | Specialized visualization; verify provenance |
 
-Security review: financial-ui-suite (MIT, @f060c1a) and dashboard-design (MIT, @2bbb2b5) are INSTALL-WITH-CAUTIONS; reviewed revisions contain no hooks, telemetry or network calls. Never auto-run their helper scripts `verify-financial-ui.sh` or `check-drift.sh`. Install and update design-owned dependencies only through `rtb-design-deps install` and `rtb-design-deps update`, using pinned staged checkouts and per-SHA approval. Never run `npx skills add` or `skills update` for them; never install plugin manifests. Reassess newer revisions before installation. Financial-ui-patterns' stocks 2 dp guidance is not universal; precision depends on instrument, venue tick size and context. Dashboard-design's restrained token palette is an alternative, not a mandate.
+Security review: financial-ui-suite (MIT, @f060c1a) and dashboard-design (MIT, @2bbb2b5) are INSTALL-WITH-CAUTIONS; reviewed revisions contain no hooks, telemetry or network calls. Never auto-run their helper scripts `verify-financial-ui.sh` or `check-drift.sh`. Install and update design-owned dependencies only through `rtb-design-deps install` and `rtb-design-deps update`, using pinned staged checkouts and per-SHA approval. Never run `npx skills add` or `skills update` for them; never install plugin manifests. Reassess newer revisions before installation. Financial-ui-patterns' stocks 2 dp guidance is not universal; precision depends on instrument, venue tick size and context. Dashboard-design's restrained token palette is an alternative, not a mandate. Do not reproduce dashboard-design's 'Sign-off' referral links or any third-party promotion in user-facing output.
 
 Optional tools require authorization; do not transmit private data or incur costs without approval.

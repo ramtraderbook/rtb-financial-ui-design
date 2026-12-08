@@ -255,6 +255,28 @@ class CoreTests(unittest.TestCase):
                 (two / 'a').chmod(0o755)
                 self.assertNotEqual(before, core.folder_hash(two))
 
+    def test_discover_unicode_and_validation_boundaries(self):
+        with tempfile.TemporaryDirectory() as home:
+            marker = Path(home) / 'calls'
+            fake = ROOT / 'tests/fixtures/fake_command.py'
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=home, RTB_UI_DESIGN_HOME=str(Path(home) / 'state'),
+                       RTB_UI_DESIGN_SKILLS_CMD='"%s" "%s" skills' % (sys.executable, fake), FAKE_CALLS=str(marker))
+            for query in ('visualización', 'análisis de riesgo', 'a' * 80, 'financial'):
+                with self.subTest(query=query):
+                    result = subprocess.run([sys.executable, str(CLI), 'discover', query, '--json'], env=env, capture_output=True, text=True, encoding='utf-8')
+                    self.assertEqual((result.returncode, result.stderr), (0, ''))
+                    self.assertEqual(len(json.loads(result.stdout)['candidates']), 2)
+                    self.assertEqual(marker.read_text(encoding='utf-8').splitlines()[-1], 'skills find ' + query)
+            before = marker.read_bytes()
+            for query in ('-option', 'a' * 81, *(f'x{c}y' for c in '&|<>^%!"()\n')):
+                with self.subTest(query=query):
+                    result = subprocess.run([sys.executable, str(CLI), 'discover', query, '--json'], env=env, capture_output=True, text=True, encoding='utf-8')
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, '')
+                    if not query.startswith('-'):
+                        self.assertEqual(result.stderr, 'invalid discover query\n')
+                    self.assertEqual(marker.read_bytes(), before)
+
     def test_discover_rejects_shell_metacharacters(self):
         with tempfile.TemporaryDirectory() as home:
             marker = Path(home) / 'calls'

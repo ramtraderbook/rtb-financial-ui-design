@@ -8,6 +8,6 @@ Detect actual tools and skill discovery before use. On Windows Server 2022 (2026
 | Codex | `~/.agents/skills` | File contracts, no assumed canvas | Existing browser tool if available, otherwise file path | Discovery verified: 0.169.0 (`codex exec -s danger-full-access`) |
 | Claude Code | `~/.claude/skills` | File contracts, no assumed canvas | Existing browser tool if available, otherwise file path | Discovery verified: 2.1.337 (`claude -p`) |
 
-The default Codex Windows sandbox failed before loading skills, as also observed for the sibling audit skill; the discovery probe used the setting above. Live Gentle Design canvas flow (T6), Linux, and POSIX flock and process-group branches remain unverified.
+The default Codex Windows sandbox failed before loading skills, as also observed for the sibling audit skill; the discovery probe used the setting above. Live Gentle Design canvas flow, Linux, and POSIX flock and process-group branches remain unverified. Real `update` and `rollback` have only been exercised in tests and isolated homes, not on this machine.
 
 Fallback uses self-contained HTML and the native manifest/comment contracts; never recreate the canvas. Check actual availability, do not claim unobserved capabilities. Windows and Linux use Python; shell wrappers are optional.

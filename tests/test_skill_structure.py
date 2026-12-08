@@ -1,5 +1,8 @@
 import re
+import subprocess
+import sys
 import unittest
+from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
 
@@ -25,6 +28,49 @@ class SkillStructureTests(unittest.TestCase):
         for link in links:
             with self.subTest(link=link):
                 self.assertTrue((SKILL / link).is_file())
+
+    def test_all_references_are_linked(self):
+        text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        links = set(re.findall(r'\]\((references/[^)#]+)', text))
+        self.assertEqual({p.relative_to(SKILL).as_posix() for p in (SKILL / 'references').glob('*.md')} - links, set())
+
+    def test_readme_relative_links_resolve(self):
+        text = (SKILL / 'README.md').read_text(encoding='utf-8')
+        for link in re.findall(r'\]\(([^)]+)\)', text):
+            target = urlsplit(link)
+            if not target.scheme and not target.netloc and target.path:
+                with self.subTest(link=link):
+                    self.assertTrue((SKILL / unquote(target.path)).exists())
+
+    def test_description_has_bilingual_triggers_and_audit(self):
+        text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        description = re.search(r'^description:\s*(.+)$', text, re.M).group(1).lower()
+        for trigger in ('rtb-financial-ui-audit', 'design', 'diseño'):
+            self.assertIn(trigger, description)
+
+    def test_documented_cli_names_exist_in_help(self):
+        cli = SKILL / 'scripts/rtb_design_deps.py'
+        def help_for(*args):
+            result = subprocess.run([sys.executable, str(cli), *args, '--help'], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            return result.stdout
+        main_help = help_for()
+        match = re.search(r'\{([^}]+)\}', main_help)
+        self.assertIsNotNone(match)
+        commands = set(match.group(1).split(','))
+        flags = set()
+        for command in commands:
+            flags.update(re.findall(r'--[a-z][a-z-]+', help_for(command)))
+        for path in (SKILL / 'SKILL.md', SKILL / 'references/maintenance.md'):
+            text = path.read_text(encoding='utf-8')
+            with self.subTest(path=path):
+                self.assertEqual(set(re.findall(r'rtb-design-deps\s+([a-z][a-z-]*)', text)) - commands, set())
+                self.assertEqual(set(re.findall(r'--[a-z][a-z-]+', text)) - flags, set())
+
+    def test_docs_do_not_expose_internal_task_ids(self):
+        for path in SKILL.rglob('*.md'):
+            with self.subTest(path=path):
+                self.assertNotRegex(path.read_text(encoding='utf-8'), r'\bT\d+\b')
 
     def test_skill_is_compact_and_style_neutral(self):
         text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
