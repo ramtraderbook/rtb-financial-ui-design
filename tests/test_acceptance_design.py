@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import unittest
 import xml.etree.ElementTree as ET
@@ -27,6 +28,54 @@ class MonteCarloDesignAcceptance(unittest.TestCase):
                 self.assertIn('aria-', html)
                 self.assertIn('<main', html)
                 self.assertIn('viewport', html)
+
+    def test_fixture_values_and_distribution_geometry(self):
+        data = json.loads((ROOT.parents[1] / 'fixtures' / 'monte-carlo-app' / 'data' / 'simulation.json').read_text(encoding='utf-8'))
+        paths = data['paths']
+        values = sorted(p['balances'][-1] for p in paths)
+        self.assertEqual(values, sorted(data['terminalValues']))
+        n = len(values)
+        rank = lambda p: values[math.ceil(p * n) - 1]
+        money = lambda x: f'${x / 1000:g}k'
+        losses = sum(x < data['startingCapital'] for x in values)
+        for board in ('01-risk-summary.html', '02-distribution.html', '03-percentiles.html'):
+            html = (ROOT / board).read_text(encoding='utf-8')
+            with self.subTest(board=board):
+                for value in (f'{losses / n:.0%}', money(rank(.5)), money(values[0]), money(values[-1])):
+                    self.assertIn(value, html)
+        for board in ('01-risk-summary.html', '03-percentiles.html'):
+            html = (ROOT / board).read_text(encoding='utf-8')
+            rows = re.findall(r'<tr><td>(.*?)</td><td>(.*?)</td><td(?: class="loss")?>(.*?)</td></tr>', html)
+            expected = []
+            for path in sorted(paths, key=lambda p: p['balances'][-1]):
+                delta = path['balances'][-1] - data['startingCapital']
+                expected.append((path['id'], money(path['balances'][-1]),
+                                 ('−' if delta < 0 else '+' if delta > 0 else '') + money(abs(delta))))
+            self.assertEqual(rows, expected, board)
+        html = (ROOT / '03-percentiles.html').read_text(encoding='utf-8')
+        svg = ET.fromstring(re.search(r'<svg\b.*?</svg>', html, re.DOTALL).group())
+        lines = list(svg.iter('polyline'))
+        self.assertEqual(len(lines), 3)
+        for line, p in zip(lines, (.1, .5, .9)):
+            points = [tuple(map(float, point.split(','))) for point in line.attrib['points'].split()]
+            self.assertEqual(len(points), data['horizonSteps'] + 1)
+            for step, (_, y) in enumerate(points):
+                step_values = sorted(path['balances'][step] for path in paths)
+                percentile = step_values[math.ceil(p * n) - 1]
+                self.assertAlmostEqual(y, 320 - (percentile / 1000 - 70) * 4)
+        html = (ROOT / '02-distribution.html').read_text(encoding='utf-8')
+        for value in values:
+            self.assertIn(money(value), html)
+        svg = ET.fromstring(re.search(r'<svg\b.*?</svg>', html, re.DOTALL).group())
+        centers = [float(rect.attrib['x']) + float(rect.attrib['width']) / 2 for rect in svg.iter('rect')]
+        self.assertEqual(len(centers), n)
+        labels = {label.text: float(label.attrib['x']) for label in svg.iter('text') if label.text in map(money, values)}
+        for value, center in zip(values, centers):
+            self.assertIn(money(value), labels)
+            self.assertLess(abs(labels[money(value)] - center), 40)
+        for i in range(1, n):
+            self.assertAlmostEqual((centers[i] - centers[0]) / (values[i] - values[0]),
+                                   (centers[-1] - centers[0]) / (values[-1] - values[0]))
 
     def test_chart_grid_items_can_shrink(self):
         for board in ('02-distribution.html', '03-percentiles.html'):

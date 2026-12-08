@@ -22,22 +22,21 @@
         <p id="loss-description"></p>
         <dl class="metrics">
           <div><dt>Starting balance</dt><dd id="starting"></dd></div>
-          <div><dt>Median terminal balance</dt><dd id="median"></dd></div>
+          <div><dt>Median (P50, nearest rank)</dt><dd id="median"></dd></div>
           <div><dt>Simulation horizon</dt><dd id="horizon"></dd></div>
         </dl>
-        <p class="note">A tiny illustrative sample, not an estimate of real-world risk.</p>
+        <p class="note">Nearest rank selects the value at ceiling(50% × path count) in sorted outcomes. A tiny illustrative sample, not an estimate of real-world risk.</p>
       </div>
       <div class="extremes">
         <section class="panel"><h2 class="eyebrow">Worst terminal balance</h2><p class="extreme loss" id="worst"></p><p id="worst-change"></p></section>
         <section class="panel"><h2 class="eyebrow">Best terminal balance</h2><p class="extreme" id="best"></p><p id="best-change"></p></section>
       </div>
-      <section class="panel detail"><h2>Terminal percentiles</h2><p class="note">Nearest rank; these are observed terminal balances, not confidence intervals.</p><p id="percentiles"></p><p id="drawdown" hidden></p></section>
     </section>
-    <aside class="panel"><h2>Outcome ledger</h2><p class="note">Simulated paths, ordered by terminal balance. Amounts in USD.</p>
+    <aside class="panel"><h2>Outcome ledger</h2><p class="note" id="ledger-description"></p>
       <div class="table-wrap"><table aria-label="Synthetic terminal outcomes"><thead><tr><th scope="col">Path</th><th scope="col">Terminal</th><th scope="col">Change</th></tr></thead><tbody id="ledger"></tbody></table></div>
       <p class="note">Loss means terminal balance strictly below the starting balance.</p>
     </aside>
   </div>
-  <footer>Illustrative fixture · USD · No trading or live connection</footer>
+  <footer id="footer"></footer>
 </main>
 </body></html>
