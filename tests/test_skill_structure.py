@@ -67,6 +67,14 @@ class SkillStructureTests(unittest.TestCase):
                 self.assertEqual(set(re.findall(r'rtb-design-deps\s+([a-z][a-z-]*)', text)) - commands, set())
                 self.assertEqual(set(re.findall(r'--[a-z][a-z-]+', text)) - flags, set())
 
+    def test_readonly_and_nonnative_fallback_are_explicit(self):
+        skill = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        integration = (SKILL / 'references/gentle-design-integration.md').read_text(encoding='utf-8')
+        self.assertIn('read-only tasks use `rtb-design-deps status --json`', skill)
+        self.assertIn('Gentle contract paths are absent', integration)
+        self.assertIn('ODD is inactive', integration)
+        self.assertIn('do not invent a manifest or native handoff', integration)
+
     def test_docs_do_not_expose_internal_task_ids(self):
         for path in SKILL.rglob('*.md'):
             with self.subTest(path=path):

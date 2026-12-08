@@ -23,9 +23,18 @@ def main():
     script = SKILL / 'scripts' / 'rtb_design_deps.py'
     shims = {bindir / 'rtb-design-deps': '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' "$@"\n'}
     if os.name == 'nt':
-        shims[bindir / 'rtb-design-deps.cmd'] = '@echo off\r\n"' + sys.executable + '" "' + str(script) + '" %*\r\n'
+        python_cmd = sys.executable.replace('%', '%%')
+        script_cmd = str(script).replace('%', '%%')
+        shims[bindir / 'rtb-design-deps.cmd'] = (
+            '@echo off\r\nsetlocal\r\n'
+            'for /f "tokens=2 delims=:" %%c in (\'chcp\') do set "oldcp=%%c"\r\n'
+            'chcp 65001 >nul\r\n"' + python_cmd + '" "' + script_cmd + '" %*\r\n'
+            'set "result=%errorlevel%"\r\nchcp %oldcp% >nul\r\nexit /b %result%\r\n'
+        )
 
     # Validate all destinations before changing any of them.
+    if os.path.lexists(bindir) and not bindir.is_dir():
+        raise ValueError(f'refusing non-directory shim directory: {bindir}')
     for link in links:
         is_link = link.is_symlink() or (os.name == 'nt' and link.is_junction())
         if os.path.lexists(link) and (not is_link or link.resolve() != SKILL):
