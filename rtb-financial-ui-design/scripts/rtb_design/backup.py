@@ -172,7 +172,8 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None, result_info=No
             raise ValueError('invalid backup destination')
         path = Path(item['path'])
         if (not path.is_absolute() or path.name != skill or path.parent not in allowed
-                or item.get('discovery_root') != str(path.parent) or redirected_root(path.parent)
+                or ('discovery_root' in item and item['discovery_root'] != str(path.parent))
+                or redirected_root(path.parent)
                 or str(path) in paths):
             raise ValueError('invalid backup destination')
         paths.add(str(path))

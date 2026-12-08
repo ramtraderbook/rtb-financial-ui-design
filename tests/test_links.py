@@ -108,6 +108,59 @@ class RedirectedAncestorTests(unittest.TestCase):
         except OSError as error:
             self.skipTest('directory link unavailable: ' + str(error))
 
+    def legacy_backup(self, backup, core):
+        paths = [self.home / '.agents/skills/base', self.home / '.codex/skills/base']
+        for path in paths:
+            path.mkdir(parents=True)
+            (path / 'content').write_text('backup')
+        record = {'paths': [str(path) for path in paths]}
+        manifest = {'agent_discovery': {'agents': ['~/.agents/skills'], 'codex': ['~/.codex/skills']}}
+        stamp = backup.create('base', record)
+        meta_path = core.STATE / 'backups/base' / stamp / 'meta.json'
+        meta = json.loads(meta_path.read_text())
+        for item in meta['copies']:
+            item.pop('discovery_root')
+        meta_path.write_text(json.dumps(meta))
+        return paths, record, manifest, stamp
+
+    def test_restore_legacy_backup_without_discovery_root(self):
+        from unittest import mock
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.remove, str(CLI.parent))
+        from rtb_design import backup, core
+        with mock.patch.object(core, 'HOME', self.home), mock.patch.object(core, 'STATE', self.home / 'state'):
+            paths, record, manifest, stamp = self.legacy_backup(backup, core)
+            for path in paths:
+                (path / 'content').write_text('updated')
+            backup.restore('base', stamp, manifest, 'base', record['paths'])
+            self.assertEqual([(path / 'content').read_text() for path in paths], ['backup', 'backup'])
+
+    def test_restore_legacy_backup_rejects_either_redirected_root_before_mutation(self):
+        from unittest import mock
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.remove, str(CLI.parent))
+        from rtb_design import backup, core
+        with mock.patch.object(core, 'HOME', self.home), mock.patch.object(core, 'STATE', self.home / 'state'):
+            paths, record, manifest, stamp = self.legacy_backup(backup, core)
+            for index, path in enumerate(paths):
+                with self.subTest(root=index):
+                    ancestor = path.parent.parent
+                    original = self.home / ('original-' + str(index))
+                    outside = self.home / ('outside-' + str(index))
+                    (outside / 'skills/base').mkdir(parents=True)
+                    sentinel = outside / 'skills/base/sentinel'
+                    sentinel.write_text('foreign')
+                    ancestor.rename(original)
+                    self.redirect(ancestor, outside)
+                    with mock.patch.object(backup.shutil, 'copytree', wraps=backup.shutil.copytree) as copy:
+                        with self.assertRaisesRegex(ValueError, 'invalid backup destination'):
+                            backup.restore('base', stamp, manifest, 'base', record['paths'])
+                        copy.assert_not_called()
+                    self.assertEqual(sentinel.read_text(), 'foreign')
+                    self.assertEqual((paths[1 - index] / 'content').read_text(), 'backup')
+                    backup.remove(ancestor)
+                    original.rename(ancestor)
+
     def test_install_rejects_redirected_ancestor(self):
         outside = self.home / 'outside'
         (outside / 'skills').mkdir(parents=True)
