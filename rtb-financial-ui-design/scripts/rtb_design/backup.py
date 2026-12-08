@@ -28,7 +28,7 @@ def remove(path):
 def read_lock():
     path = core.HOME / '.agents/.skill-lock.json'
     if not path.exists():
-        return {'skills': {}}
+        return {'version': 3, 'skills': {}, 'dismissed': {}}
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(data, dict) or not isinstance(data.get('skills'), dict):

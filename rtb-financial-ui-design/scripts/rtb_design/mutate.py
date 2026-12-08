@@ -3,7 +3,7 @@ import json
 import re
 import shlex
 from pathlib import Path
-from . import backup, core
+from . import backup, core, staging
 
 
 def now():
@@ -63,67 +63,79 @@ def install(manifest, args):
             results.append({'id': ident, 'status': 'failed: no supported agents detected', 'note': note})
             failed = True
             continue
-        cmd = core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['add', dep['source'], '--skill', dep['skill'], '-g', '-y', '-a'] + agents
+        cmd = core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['add', '<staged checkout>', '--skill', dep['skill'], '-g', '-y', '-a'] + agents
         if args.dry_run:
             results.append({'id': ident, 'status': 'planned: ' + shlex.join(cmd), 'note': note})
             continue
         remote = core.run(core.command('RTB_UI_DESIGN_GIT_CMD', 'git') + ['ls-remote', 'https://github.com/' + dep['source'], 'HEAD'])
-        commit = remote.stdout.split()[0] if remote and not remote.returncode and remote.stdout.split() else None
-        if not commit:
-            results.append({'id': ident, 'status': 'failed: unable to verify upstream revision', 'note': note})
-            failed = True
-            continue
-        if commit != dep.get('reviewed_commit'):
-            if not args.accept_unreviewed:
-                results.append({'id': ident, 'status': 'failed: upstream changed since review; review required', 'note': note})
-                failed = True
-                continue
-            note = 'authorized unreviewed upstream revision'
+        head = remote.stdout.split()[0] if remote and not remote.returncode and remote.stdout.split() else None
+        commit = dep.get('reviewed_commit')
+        if head and head != commit:
+            note = 'newer upstream available; review required before update'
         try:
             old_lock = backup.read_lock()['skills'].get(dep['skill'])
         except ValueError:
             results.append({'id': ident, 'status': 'failed: invalid skills lock', 'note': note})
             failed = True
             continue
-        destinations = [Path(core.expand(directory)) / dep['skill'] for agent in agents
-                        for directory in manifest['agent_discovery'].get(agent, [])]
+        canonical = core.HOME / '.agents/skills' / dep['skill']
+        destinations = list(dict.fromkeys([canonical] + [Path(core.expand(directory)) / dep['skill'] for agent in agents
+                        for directory in manifest['agent_discovery'].get(agent, [])]))
         if any(path.exists() or backup.is_link(path) for path in destinations):
             results.append({'id': ident, 'status': 'failed: install destination already exists', 'note': note})
             failed = True
             continue
-        result = core.run(cmd, timeout=180, telemetry=True)
-        remote_after = core.run(core.command('RTB_UI_DESIGN_GIT_CMD', 'git') + ['ls-remote', 'https://github.com/' + dep['source'], 'HEAD'])
-        after = remote_after.stdout.split()[0] if remote_after and not remote_after.returncode and remote_after.stdout.split() else None
-        if after != commit:
-            try:
-                for path in destinations:
-                    backup.remove(path)
+        started = False
+        previous_record = state['deps'].get(ident)
+        try:
+            with staging.stage(dep, commit) as (repo, _, staged_hash):
+                cmd[cmd.index('<staged checkout>')] = str(repo)
+                started = True
+                result = core.run(cmd, timeout=180, telemetry=True)
+                found = {agent: [Path(core.expand(directory)) / dep['skill']
+                                 for directory in manifest['agent_discovery'].get(agent, [])
+                                 if verify(Path(core.expand(directory)) / dep['skill'], dep['skill'])]
+                         for agent in agents}
+                paths = list(dict.fromkeys(p for values in found.values() for p in values))
+                for path in list(paths):
+                    if backup.is_link(path):
+                        target = path.resolve()
+                        target_path = next((candidate for candidate in destinations if candidate.resolve() == target), None)
+                        if target_path is None:
+                            raise ValueError('linked skill target outside install destinations')
+                        if target_path not in paths:
+                            paths.append(target_path)
+                if not result or result.returncode or not all(found.values()) or not paths:
+                    raise ValueError('skills install or verification failed')
+                if any(core.folder_hash(path) != staged_hash for path in paths):
+                    raise ValueError('installed content does not match staged skill')
                 lock = backup.read_lock()
-                if old_lock is None:
-                    lock['skills'].pop(dep['skill'], None)
-                else:
-                    lock['skills'][dep['skill']] = old_lock
-                lock_path = core.HOME / '.agents/.skill-lock.json'
-                if lock_path.exists() or old_lock is not None:
-                    core.atomic_write(lock_path, lock)
-                status = 'failed: upstream changed during install; installation removed'
-            except (OSError, ValueError) as error:
-                status = 'failed: upstream changed during install; cleanup failed: ' + str(error)
-            results.append({'id': ident, 'status': status, 'note': note})
-            failed = True
-            continue
-        found = {agent: [str(Path(core.expand(directory)) / dep['skill'])
-                         for directory in manifest['agent_discovery'].get(agent, [])
-                         if verify(Path(core.expand(directory)) / dep['skill'], dep['skill'])]
-                 for agent in agents}
-        paths = list(dict.fromkeys(p for values in found.values() for p in values))
-        if not result or result.returncode or not all(found.values()):
-            status = 'failed: skills install or verification failed'
-            failed = True
-        else:
-            state['deps'][ident] = {'installed_hash': core.folder_hash(Path(paths[0])), 'commit': commit, 'installed_at': now(), 'paths': paths}
-            core.atomic_write(core.STATE / 'state.json', state)
+                lock.setdefault('version', 3)
+                lock.setdefault('dismissed', {})
+                core.atomic_write(core.HOME / '.agents/.skill-lock.json', lock)
+                state['deps'][ident] = {'source': dep['source'], 'installed_commit': commit, 'commit': commit,
+                                        'installed_hash': staged_hash, 'installed_at': now(), 'paths': list(map(str, paths))}
+                core.atomic_write(core.STATE / 'state.json', state)
             status = 'installed'
+        except (OSError, ValueError, KeyError) as error:
+            if previous_record is None:
+                state['deps'].pop(ident, None)
+            else:
+                state['deps'][ident] = previous_record
+            status = 'failed: ' + str(error)
+            failed = True
+            if started:
+                try:
+                    for path in sorted(destinations, key=lambda p: not backup.is_link(p)):
+                        backup.remove(path)
+                    lock = backup.read_lock()
+                    if old_lock is None:
+                        lock['skills'].pop(dep['skill'], None)
+                    else:
+                        lock['skills'][dep['skill']] = old_lock
+                    core.atomic_write(core.HOME / '.agents/.skill-lock.json', lock)
+                except (OSError, ValueError) as cleanup_error:
+                    status += '; cleanup failed: ' + str(cleanup_error)
         item = {'id': ident, 'status': status, 'note': note}
         results.append(item)
         log(item)

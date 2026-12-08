@@ -3,4 +3,6 @@ Use `rtb-design-deps status --json --max-age 360` for cached preflight; `doctor`
 
 «Actualiza todas las herramientas de diseño de RTB» maps to `rtb-design-deps update`: update design-owned dependencies and delegate shared ones to `rtb-ui-update`. Never run a blanket `skills update` across the machine. Gentle-managed dependencies are report-only; use their owner's mechanism with authorization. Design owns financial-ui-patterns, financial-ui-styles and dashboard-design; shared dependencies belong to audit. If audit is absent, report the gap and continue with available resources.
 
+A global `npx skills update` will not update design-owned dependencies installed from temporary local checkouts. Use `rtb-design-deps update` instead.
+
 Review provenance, local modifications, hooks and permissions; respect locks, backups, verification and rollback. Never overwrite local changes or use administrative privileges without authorization. Offline use cached functional installations. State lives under `~/.rtb-financial-ui-design`, configurable with `RTB_UI_DESIGN_HOME`; manifest is `config/dependencies.json`. Python entry is `scripts/rtb_design_deps.py`; optional wrappers are `scripts/rtb-design-deps.cmd` and `.sh`. Availability and live installation are pending T5.

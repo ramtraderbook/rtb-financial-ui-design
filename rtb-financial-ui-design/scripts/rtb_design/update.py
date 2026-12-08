@@ -1,7 +1,7 @@
 import json
 import time
 from pathlib import Path
-from . import backup, core, mutate
+from . import backup, core, mutate, staging
 
 
 def delegate(args):
@@ -61,9 +61,13 @@ def update(manifest, args):
             cache[ident] = previous
             if not args.dry_run:
                 core.atomic_write(core.STATE / 'checks.json', cache)
-        installed = (record or {}).get('commit') or entry['installed'].get('commit')
+        installed = (record or {}).get('installed_commit') or (record or {}).get('commit') or entry['installed'].get('commit')
         if not installed or not record or not record.get('installed_hash'):
             actions.append({'id': ident, 'status': 'failed: unknown installation baseline'})
+            failed = True
+            continue
+        if str(record.get('source', '')).lower().removesuffix('.git').rstrip('/') != dep['source'].lower().removesuffix('.git').rstrip('/'):
+            actions.append({'id': ident, 'status': 'failed: source mismatch'})
             failed = True
             continue
         if installed == previous.get('commit'):
@@ -78,41 +82,43 @@ def update(manifest, args):
             actions.append({'id': ident, 'status': 'failed: locally modified'})
             failed = True
             continue
-        try:
-            lock_entry = backup.read_lock()['skills'].get(dep['skill'], {})
-        except ValueError:
-            lock_entry = {}
-        expected = dep['source'].lower().removesuffix('.git').rstrip('/')
-        source = str(lock_entry.get('source', '')).lower().removesuffix('.git').rstrip('/')
-        url = str(lock_entry.get('sourceUrl', '')).lower().removesuffix('.git').rstrip('/')
-        if source != expected or url != 'https://github.com/' + expected:
-            actions.append({'id': ident, 'status': 'failed: source mismatch'})
-            failed = True
-            continue
-        cmd = core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['update', dep['skill'], '-g', '-y']
+        agents = [agent for agent, dirs in manifest['agent_discovery'].items()
+                  if agent in dep.get('agents', []) and any(str(Path(core.expand(d)) / dep['skill']) in paths for d in dirs)]
+        cmd = core.command('RTB_UI_DESIGN_SKILLS_CMD', 'npx -y skills') + ['add', '<staged checkout>', '--skill', dep['skill'], '-g', '-y', '-a'] + agents
         if args.dry_run:
             actions.append({'id': ident, 'status': 'planned: ' + ' '.join(cmd)})
             continue
         stamp = None
         mutation_started = False
+        note = None
         try:
+            if not agents:
+                raise ValueError('no recorded agent discovery paths')
             before = dict(record, paths=paths)
             before_hashes = [core.folder_hash(Path(p)) for p in paths]
             stamp = backup.create(ident, before, dep['skill'])
-            mutation_started = True
-            result = core.run(cmd, timeout=180, telemetry=True)
-            if not result or result.returncode or not all(mutate.verify(Path(p), dep['skill']) for p in paths):
-                backup.restore(ident, stamp, manifest, dep['skill'], paths)
-                mutation_started = False
-                status = 'rolled-back: update or verification failed'
-                failed = True
-            else:
+            candidate = previous['commit']
+            with staging.stage(dep, candidate) as (repo, _, staged_hash):
+                git = core.command('RTB_UI_DESIGN_GIT_CMD', 'git')
+                fetched = core.run(git + ['-C', str(repo), 'fetch', 'origin', installed], timeout=180)
+                if not fetched or fetched.returncode:
+                    raise ValueError('unable to fetch installed revision for review')
+                diff = core.run(git + ['-C', str(repo), 'diff', '--name-only', installed, candidate], timeout=180)
+                if not diff or diff.returncode:
+                    raise ValueError('unable to prepare review notes')
+                changed = [p for p in diff.stdout.splitlines() if p.lower().endswith(('.sh', '.ps1', '.py', '.js')) or Path(p).name == 'package.json' or 'hooks' in Path(p).parts]
+                note = 'review notes: ' + candidate + '; executable/hook changes: ' + (', '.join(changed) if changed else 'none')
+                cmd[cmd.index('<staged checkout>')] = str(repo)
+                mutation_started = True
+                result = core.run(cmd, timeout=180, telemetry=True)
+                if not result or result.returncode or not all(mutate.verify(Path(p), dep['skill']) for p in paths):
+                    raise ValueError('update or verification failed')
                 hashes = [core.folder_hash(Path(p)) for p in paths]
                 if any(after == before for before, after in zip(before_hashes, hashes)):
                     raise ValueError('no-op: content unchanged')
-                if len(set(hashes)) != 1:
-                    raise ValueError('updated copies disagree')
-                records[ident] = dict(record, paths=paths, installed_hash=hashes[0], commit=previous['commit'], installed_at=mutate.now())
+                if any(value != staged_hash for value in hashes):
+                    raise ValueError('updated copies do not match staged skill')
+                records[ident] = dict(record, paths=paths, installed_hash=staged_hash, installed_commit=candidate, commit=candidate, installed_at=mutate.now())
                 core.atomic_write(core.STATE / 'state.json', state)
                 mutation_started = False
                 status = 'updated'
@@ -120,7 +126,7 @@ def update(manifest, args):
             records[ident] = record
             status = 'failed: ' + str(error) + '; backup retained; manual recovery required'
             failed = True
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, KeyError) as error:
             records[ident] = record
             status = 'failed: ' + str(error)
             if mutation_started and stamp:
@@ -130,7 +136,7 @@ def update(manifest, args):
                 except (OSError, ValueError) as restore_error:
                     status += '; restore failed: ' + str(restore_error)
             failed = True
-        action = {'id': ident, 'status': status}
+        action = {'id': ident, 'status': status, 'note': note}
         actions.append(action)
     if shared:
         audit_data, audit_error, _ = core.audit_check(core.audit_command(), args.offline, args.max_age)

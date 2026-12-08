@@ -39,12 +39,12 @@ class MutationTests(unittest.TestCase):
             (home / '.codex').mkdir()
             manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': []}
             for name, owner, priority, auth in [('base', 'rtb-financial-ui-design', 'base', False), ('optional', 'rtb-financial-ui-design', 'optional', True), ('shared', 'rtb-financial-ui-audit', 'base', False)]:
-                manifest['dependencies'].append(dict(id=name, name=name, skill=name, owner=owner, priority=priority, requires_authorization=auth, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex']))
+                manifest['dependencies'].append(dict(id=name, name=name, skill=name, owner=owner, priority=priority, requires_authorization=auth, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/' + name, trust='official', type='skill', agents=['codex']))
             manifest_file = home / 'manifest.json'
             manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
-            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(manifest_file), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD=cmd('audit'))
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(manifest_file), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='"%s" "%s" audit' % (sys.executable, Path(__file__).parent / 'fixtures/fake_mutate.py'))
             def run(*args):
                 return subprocess.run([sys.executable, str(CLI), 'install', *args], env=env, capture_output=True, text=True)
             before = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file()}
@@ -54,22 +54,22 @@ class MutationTests(unittest.TestCase):
             result = run()
             self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
             record = json.loads((home / 'state/state.json').read_text())['deps']['base']
-            self.assertEqual(record['commit'], 'abc123')
+            self.assertEqual(record['installed_commit'], 'a' * 40)
             self.assertTrue(record['installed_hash'])
             self.assertTrue(record['installed_at'])
             self.assertTrue((Path(record['paths'][0]) / 'SKILL.md').is_file())
             self.assertFalse((home / '.agents/skills/optional').exists())
             self.assertIn('audit update --json', (home / 'calls').read_text())
-            before_update = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p != home / 'calls'}
+            before_update = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p not in (home / 'calls', home / 'calls.jsonl')}
             update_result = subprocess.run([sys.executable, str(CLI), 'update', '--dry-run', '--offline'], env=env, capture_output=True, text=True)
             self.assertEqual(update_result.returncode, 0, update_result.stderr)
             self.assertIn('audit check --json --max-age 360 --offline', (home / 'calls').read_text())
             self.assertNotIn('audit update --json --dry-run --offline', (home / 'calls').read_text())
-            self.assertEqual(before_update, {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p != home / 'calls'})
+            self.assertEqual(before_update, {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p not in (home / 'calls', home / 'calls.jsonl')})
             result = run()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('already installed', result.stdout)
-            self.assertEqual((home / 'calls').read_text().count('skills add '), 1)
+            self.assertEqual(sum(json.loads(line)[:2] == ['skills', 'add'] for line in (home / 'calls.jsonl').read_text().splitlines()), 1)
             result = run('--include', 'optional')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((home / '.agents/skills/optional/SKILL.md').exists())
@@ -80,10 +80,10 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex/skills').mkdir(parents=True)
-            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills', '~/.codex/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex'])]}
+            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills', '~/.codex/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             result = subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True, text=True)
@@ -96,12 +96,12 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
-            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex'])]}
+            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
-            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD=cmd('audit'))
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             def run(*args):
                 return subprocess.run([sys.executable, str(CLI), *args], env=env, capture_output=True, text=True)
             result = run('install')
@@ -111,7 +111,7 @@ class MutationTests(unittest.TestCase):
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('up-to-date', result.stdout)
-            env['FAKE_COMMIT'] = 'new456'
+            env['FAKE_HEAD'] = 'b' * 40
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotEqual(skill.read_bytes(), original)
@@ -122,13 +122,13 @@ class MutationTests(unittest.TestCase):
             result = run('rollback', 'base')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(skill.read_bytes(), original)
-            self.assertNotIn('skills update -', (home / 'calls').read_text())
+            self.assertFalse(any(json.loads(line)[:2] == ['skills', 'update'] for line in (home / 'calls.jsonl').read_text().splitlines()))
             stamps = sorted(p.name for p in (home / 'state/backups/base').iterdir())
             result = run('rollback', 'base', '--to', stamps[1])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotEqual(skill.read_bytes(), original)
             skill.write_text('---\nname: base\n---\nmodified\n', encoding='utf-8')
-            env['FAKE_COMMIT'] = 'another789'
+            env['FAKE_HEAD'] = 'c' * 40
             before = skill.read_bytes()
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
@@ -139,13 +139,13 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertGreater(len(list((home / 'state/backups/base').iterdir())), backups_before)
             before = skill.read_bytes()
-            env['FAKE_COMMIT'] = 'failure999'
-            env['FAKE_UPDATE_FAIL'] = '1'
+            env['FAKE_HEAD'] = 'd' * 40
+            env['FAKE_ADD_FAIL'] = '1'
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn('rolled-back:', result.stdout)
+            self.assertIn('restored backup', result.stdout)
             self.assertEqual(skill.read_bytes(), before)
-            env.pop('FAKE_UPDATE_FAIL')
+            env.pop('FAKE_ADD_FAIL')
             env['FAKE_FAILURE'] = '1'
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -169,19 +169,19 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
-            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex'])
+            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])
             manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dep]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             self.assertEqual(subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True).returncode, 0)
-            env.update(FAKE_COMMIT='new456', FAKE_NOOP='1')
+            env.update(FAKE_HEAD='b' * 40, FAKE_CONTENT_SHA='a' * 40)
             result = subprocess.run([sys.executable, str(CLI), 'update', 'base', '--max-age', '0'], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('no-op: content unchanged', result.stdout)
-            self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['commit'], 'abc123')
+            self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['installed_commit'], 'a' * 40)
 
     def test_update_rejects_one_unchanged_copy(self):
         from types import SimpleNamespace
@@ -214,43 +214,47 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
-            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex'])
+            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])
             manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dep]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             def run(*args):
                 return subprocess.run([sys.executable, str(CLI), *args], env=env, capture_output=True, text=True)
             self.assertEqual(run('install').returncode, 0)
-            lock = home / '.agents/.skill-lock.json'
-            lock.write_text(json.dumps({'skills': {'base': {'source': 'other/repo', 'sourceUrl': 'https://github.com/other/repo'}}}), encoding='utf-8')
-            env['FAKE_COMMIT'] = 'new456'
+            state = home / 'state/state.json'
+            data = json.loads(state.read_text())
+            data['deps']['base']['source'] = 'other/repo'
+            state.write_text(json.dumps(data), encoding='utf-8')
+            before = (home / '.agents/skills/base/SKILL.md').read_bytes()
+            env['FAKE_HEAD'] = 'b' * 40
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('source mismatch', result.stdout)
-            self.assertNotIn('skills update', (home / 'calls').read_text())
+            self.assertEqual((home / '.agents/skills/base/SKILL.md').read_bytes(), before)
+            self.assertEqual(json.loads(state.read_text())['deps']['base'], data['deps']['base'])
+            calls = [json.loads(line) for line in (home / 'calls.jsonl').read_text().splitlines()]
+            self.assertEqual(sum(call[:2] == ['skills', 'add'] for call in calls), 1)
 
     def test_install_requires_reviewed_head_or_explicit_acceptance(self):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
-            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='reviewed', trust='official', type='skill', agents=['codex'])
+            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])
             manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dep]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
+            env['FAKE_HEAD'] = 'b' * 40
             result = subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn('upstream changed since review; review required', result.stdout)
-            self.assertNotIn('skills add', (home / 'calls').read_text())
-            result = subprocess.run([sys.executable, str(CLI), 'install', '--accept-unreviewed'], env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('unreviewed', result.stdout)
-            self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['commit'], 'abc123')
+            self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+            self.assertIn('newer upstream available; review required before update', result.stdout)
+            self.assertEqual((home / '.agents/skills/base/SKILL.md').read_text(encoding='utf-8'), '---\nname: base\n---\n' + 'a' * 40)
+            self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['installed_commit'], 'a' * 40)
 
     def test_install_rejects_head_change_during_install(self):
         with tempfile.TemporaryDirectory() as root:
@@ -279,6 +283,7 @@ class MutationTests(unittest.TestCase):
 
     def test_update_keeps_backup_when_tree_termination_fails(self):
         from types import SimpleNamespace
+        from contextlib import contextmanager
         sys.path.insert(0, str(CLI.parent))
         from rtb_design import core, update
         with tempfile.TemporaryDirectory() as root:
@@ -286,18 +291,23 @@ class MutationTests(unittest.TestCase):
             target = home / 'skills/base'
             target.mkdir(parents=True)
             (target / 'SKILL.md').write_text('---\nname: base\n---\nold\n', encoding='utf-8')
-            record = {'paths': [str(target)], 'installed_hash': core.folder_hash(target), 'commit': 'old'}
+            record = {'paths': [str(target)], 'installed_hash': core.folder_hash(target), 'commit': 'old', 'source': 'example/repo'}
             state = home / 'state'
             core.atomic_write(state / 'state.json', {'deps': {'base': record}})
             core.atomic_write(state / 'checks.json', {'base': {'commit': 'new', 'timestamp': time.time()}})
             core.atomic_write(home / '.agents/.skill-lock.json', {'skills': {'base': {'source': 'example/repo', 'sourceUrl': 'https://github.com/example/repo'}}})
-            dep = dict(id='base', skill='base', owner='rtb-financial-ui-design', install_method='skills-cli', source='example/repo')
+            dep = dict(id='base', skill='base', owner='rtb-financial-ui-design', install_method='skills-cli', source='example/repo', agents=['x'])
             manifest = {'agent_discovery': {'x': [str(target.parent)]}, 'dependencies': [dep]}
             args = SimpleNamespace(ids=['base'], project=None, offline=False, max_age=1, force=False, dry_run=False)
+            @contextmanager
+            def staged(*a):
+                yield home, target, 'staged-hash'
             def fail(*a, **kw):
+                if 'fetch' in a[0] or 'diff' in a[0]:
+                    return SimpleNamespace(returncode=0, stdout='')
                 (target / 'SKILL.md').write_text('possibly still writing', encoding='utf-8')
                 raise core.ProcessTreeTerminationError('could not terminate child process tree')
-            with mock.patch.object(core, 'HOME', home), mock.patch.object(core, 'STATE', state), mock.patch.object(core, 'inventory', return_value=[{'paths': [str(target)], 'installed': {}}]), mock.patch.object(core, 'run', side_effect=fail):
+            with mock.patch.object(core, 'HOME', home), mock.patch.object(core, 'STATE', state), mock.patch.object(core, 'inventory', return_value=[{'paths': [str(target)], 'installed': {}}]), mock.patch.object(core, 'run', side_effect=fail), mock.patch.object(update.staging, 'stage', side_effect=staged):
                 output, code = update.update(manifest, args)
             self.assertEqual(code, 1, output)
             self.assertIn('could not terminate child process tree', str(output))
@@ -415,10 +425,10 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
-            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills', '~/.codex/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex'])]}
+            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills', '~/.codex/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             def run(*args):
@@ -427,7 +437,7 @@ class MutationTests(unittest.TestCase):
             foreign = home / '.codex/skills/base'
             foreign.mkdir(parents=True)
             (foreign / 'SKILL.md').write_text('foreign', encoding='utf-8')
-            env['FAKE_COMMIT'] = 'new456'
+            env['FAKE_HEAD'] = 'b' * 40
             result = run('update', 'base', '--max-age', '0', '--force')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             meta = json.loads(next((home / 'state/backups/base').glob('*/meta.json')).read_text())
@@ -504,16 +514,16 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
-            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex'])]}
+            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='', FAKE_SLEEP='2')
             command = [sys.executable, str(CLI), 'install']
             first = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             deadline = time.monotonic() + 10
-            while not (home / 'calls').exists() and time.monotonic() < deadline:
+            while not (home / 'calls.jsonl').exists() and time.monotonic() < deadline:
                 time.sleep(.02)
             second = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
             stdout, stderr = first.communicate(timeout=10)
@@ -525,10 +535,10 @@ class MutationTests(unittest.TestCase):
             home = Path(root)
             (home / '.codex').mkdir()
             (home / '.claude').mkdir()
-            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills'], 'claude-code': ['~/.claude/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='abc123', trust='official', type='skill', agents=['codex', 'claude-code'])]}
+            manifest = {'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills'], 'claude-code': ['~/.claude/skills']}, 'dependencies': [dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex', 'claude-code'])]}
             mf = home / 'manifest.json'
             mf.write_text(json.dumps(manifest), encoding='utf-8')
-            fake = Path(__file__).parent / 'fixtures/fake_mutate.py'
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
             cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
             env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
             def run(*args):
@@ -536,10 +546,10 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(run('install').returncode, 0)
             paths = [home / '.agents/skills/base/SKILL.md', home / '.claude/skills/base/SKILL.md']
             original = [p.read_bytes() for p in paths]
-            env.update(FAKE_COMMIT='new456', FAKE_BAD_NAME='1')
+            env.update(FAKE_HEAD='b' * 40, FAKE_BAD_NAME='1')
             result = run('update', 'base', '--max-age', '0')
             self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn('rolled-back:', result.stdout)
+            self.assertIn('restored backup', result.stdout)
             self.assertEqual([p.read_bytes() for p in paths], original)
             metadata = next((home / 'state/backups/base').glob('*/meta.json'))
             self.assertEqual(len(json.loads(metadata.read_text())['copies']), 2)
