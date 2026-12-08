@@ -307,26 +307,19 @@ def audit_check(audit, offline, max_age):
         return None, 'audit CLI failed: invalid JSON', reason
 
 
-def check(manifest, entries, offline, max_age, dry_run=False, scoped=False):
+def check(manifest, entries, offline, max_age, dry_run=False):
     cache = load(STATE / 'checks.json', {})
     dirty = False
     if dry_run:
         for dep, entry in zip(manifest['dependencies'], entries):
-            if scoped and dep['owner'] == 'rtb-financial-ui-audit':
-                entry['update_status'] = 'delegated'
-                entry['note'] = 'Run rtb-financial-ui-audit rtb_ui_update.py check'
-            else:
-                entry['update_status'] = 'would check' if dep['owner'] in ('rtb-financial-ui-design', 'rtb-financial-ui-audit') else 'report-only'
+            entry['update_status'] = 'would check' if dep['owner'] in ('rtb-financial-ui-design', 'rtb-financial-ui-audit') else 'report-only'
         return entries
     delegated, audit_error, audit_reason = (audit_check(audit_command(), offline, max_age)
-        if not scoped and any(d['owner'] == 'rtb-financial-ui-audit' for d in manifest['dependencies']) else (None, None, None))
+        if any(d['owner'] == 'rtb-financial-ui-audit' for d in manifest['dependencies']) else (None, None, None))
     for dep, entry in zip(manifest['dependencies'], entries):
         owner = dep['owner']
         if owner == 'gentle-shell':
             entry['update_status'] = 'managed by Gentle Shell (gentle-pi); update via Gentle Shell'
-        elif owner == 'rtb-financial-ui-audit' and scoped:
-            entry['update_status'] = 'delegated'
-            entry['note'] = 'Run rtb-financial-ui-audit rtb_ui_update.py check'
         elif owner == 'rtb-financial-ui-audit':
             items = delegated.get('deps', []) if delegated else []
             match = next((x for x in items if x.get('name') in (dep['id'], dep['name'])), {})

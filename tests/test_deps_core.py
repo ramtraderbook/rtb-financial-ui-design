@@ -188,7 +188,7 @@ class CoreTests(unittest.TestCase):
             (skill / 'SKILL.md').write_bytes(b'---\nname: financial-ui-patterns\n---\nchanged')
             self.assertEqual(status()['financial-ui-patterns']['state'], 'locally-modified')
 
-    def test_check_dry_run_and_selection(self):
+    def test_check_dry_run_and_rejects_selector(self):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
             fake = ROOT / 'tests/fixtures/fake_command.py'
@@ -197,20 +197,17 @@ class CoreTests(unittest.TestCase):
                        RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD=cmd('audit'), FAKE_CALLS=str(home / 'calls'))
             def run(*args):
                 return subprocess.run([sys.executable, str(CLI), 'check', *args], env=env, capture_output=True, text=True)
-            result = run('--dry-run', 'financial-ui-patterns')
+            result = run('--dry-run')
             self.assertEqual((result.returncode, result.stderr), (0, ''))
             self.assertIn('financial-ui-patterns', result.stdout)
             self.assertIn('would check', result.stdout)
             self.assertFalse((home / 'calls').exists())
             self.assertFalse((home / 'state/checks.json').exists())
             result = run('--json', 'financial-ui-patterns')
-            self.assertEqual((result.returncode, result.stderr), (0, ''))
-            self.assertEqual([x['id'] for x in json.loads(result.stdout)['dependencies']], ['financial-ui-patterns'])
-            self.assertEqual(len((home / 'calls').read_text().splitlines()), 1)
-            before = (home / 'calls').read_bytes(), (home / 'state/checks.json').read_bytes()
-            result = run('--json', 'not-a-dependency')
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', 'unknown dependency: not-a-dependency\n'))
-            self.assertEqual(before, ((home / 'calls').read_bytes(), (home / 'state/checks.json').read_bytes()))
+            self.assertEqual((result.returncode, result.stdout), (2, ''))
+            self.assertIn('unrecognized arguments: financial-ui-patterns', result.stderr)
+            self.assertFalse((home / 'calls').exists())
+            self.assertFalse((home / 'state/checks.json').exists())
 
     def test_incomplete_skill_and_gentle_shell_detection(self):
         with tempfile.TemporaryDirectory() as home:
@@ -274,7 +271,7 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(check('--offline')['playwright']['update_status'], 'delegated: rtb-financial-ui-audit not available')
             self.assertFalse(any(p.is_file() for p in home.rglob('*') if state not in p.parents and p != lock))
 
-    def test_check_selected_audit_dependency_does_not_delegate(self):
+    def test_check_delegates_once(self):
         with tempfile.TemporaryDirectory() as home:
             fake = ROOT / 'tests/fixtures/fake_command.py'
             calls = Path(home) / 'calls'
@@ -284,11 +281,6 @@ class CoreTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, str(CLI), 'check', '--offline', '--json', *ids], env=env, capture_output=True, text=True)
                 self.assertEqual((result.returncode, result.stderr), (0, ''))
                 return {d['id']: d for d in json.loads(result.stdout)['dependencies']}
-            selected = check('playwright')
-            self.assertEqual(set(selected), {'playwright'})
-            self.assertEqual(selected['playwright']['update_status'], 'delegated')
-            self.assertIn('rtb_ui_update.py check', selected['playwright']['note'])
-            self.assertFalse(calls.exists())
             self.assertEqual(check()['playwright']['update_status'], 'update_available')
             self.assertEqual(len(calls.read_text().splitlines()), 1)
 
