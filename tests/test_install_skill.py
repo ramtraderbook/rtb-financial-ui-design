@@ -100,6 +100,98 @@ class InstallSkillTests(unittest.TestCase):
         self.assertIn('usage:', result.stdout)
         self.assertEqual(result.stderr, '')
 
+    def test_reject_redirected_discovery_ancestor(self):
+        outside = self.home / 'outside'
+        outside.mkdir()
+        ancestor = self.home / '.agents'
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(ancestor))
+        else:
+            ancestor.symlink_to(outside, target_is_directory=True)
+        result = self.run_install()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('refusing', result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse(self.bin.exists())
+
+    def test_interpreter_independent_reinstall_and_uninstall(self):
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shim = self.bin / 'rtb-design-deps'
+        before = shim.read_bytes()
+        code = ('import runpy,sys; sys.executable=sys.argv.pop(1); '
+                'sys.argv[0]=sys.argv.pop(1); runpy.run_path(sys.argv[0], run_name="__main__")')
+        for args in ((), ('--uninstall',)):
+            result = subprocess.run([sys.executable, '-B', '-c', code,
+                str(self.home / 'removed-venv' / 'python'), str(SCRIPT),
+                '--bin-dir', str(self.bin), *args], env=self.env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if not args:
+                self.assertEqual(shim.read_bytes(), before)
+        self.assertFalse(shim.exists())
+
+    def test_legacy_shim_reinstall_uninstall_and_foreign_rejection(self):
+        import shlex
+        self.bin.mkdir(); shim = self.bin / 'rtb-design-deps'
+        legacy = '#!/bin/sh\nexec ' + shlex.quote(str(self.home / 'missing python')) + ' ' + shlex.quote(str(SKILL / 'scripts' / 'rtb_design_deps.py')) + ' "$@"\n'
+        for suffix, args in (('; echo bad\n', ()), ('', ()), ('', ('--uninstall',))):
+            shim.write_bytes((legacy + suffix).encode()); result = self.run_install(*args)
+            self.assertEqual(result.returncode, 1 if suffix else 0, result.stderr)
+            if suffix: self.assertEqual(shim.read_bytes(), (legacy + suffix).encode())
+            elif args: self.assertFalse(shim.exists())
+            else: self.assertNotEqual(shim.read_bytes(), legacy.encode())
+
+    def test_failed_publication_does_not_leave_shim(self):
+        code = ('import os,runpy,sys; '
+                'os.replace=lambda *args: (_ for _ in ()).throw(OSError("injected failure")); '
+                'sys.argv[0]=sys.argv.pop(1); runpy.run_path(sys.argv[0], run_name="__main__")')
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(SCRIPT),
+            '--bin-dir', str(self.bin)], env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('injected failure', result.stderr)
+        self.assertFalse((self.bin / 'rtb-design-deps').exists())
+        self.assertEqual(list(self.bin.iterdir()), [])
+
+    def test_failed_write_does_not_publish_partial_shim(self):
+        code = '''import runpy, sys, tempfile
+original = tempfile.NamedTemporaryFile
+class Broken:
+    def __init__(self, *a, **kw): self.file = original(*a, **kw)
+    def __enter__(self): return self
+    def __exit__(self, *a): self.file.close()
+    @property
+    def name(self): return self.file.name
+    def write(self, data):
+        self.file.write(data[:4])
+        raise OSError('injected write failure')
+tempfile.NamedTemporaryFile = Broken
+sys.argv[0] = sys.argv.pop(1)
+runpy.run_path(sys.argv[0], run_name='__main__')'''
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(SCRIPT),
+            '--bin-dir', str(self.bin)], env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1); self.assertIn('injected write failure', result.stderr)
+        self.assertEqual(list(self.bin.iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
+    def test_junctions_without_path_is_junction(self):
+        code = ('import pathlib,runpy,sys; del pathlib.Path.is_junction; '
+                'sys.argv[0]=sys.argv.pop(1); runpy.run_path(sys.argv[0], run_name="__main__")')
+        for args in ((), (), ('--uninstall',)):
+            result = subprocess.run([sys.executable, '-B', '-c', code, str(SCRIPT),
+                '--bin-dir', str(self.bin), *args], env=self.env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX permissions')
+    def test_reinstall_repairs_owned_shim_permissions(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        shim = self.bin / 'rtb-design-deps'
+        shim.chmod(0o644)
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(shim.stat().st_mode & 0o111)
+
     def test_refuse_foreign_shim(self):
         self.bin.mkdir()
         shim = self.bin / 'rtb-design-deps'

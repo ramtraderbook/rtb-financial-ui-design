@@ -4,11 +4,21 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import stat
 import sys
+import tempfile
 
 
 SKILL = Path(__file__).resolve().parent.parent
 NAME = SKILL.name
+
+
+def redirected(path):
+    if path.is_symlink():
+        return True
+    if os.name == 'nt' and os.path.lexists(path):
+        return bool(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return False
 
 
 def main():
@@ -21,9 +31,10 @@ def main():
     bindir = args.bin_dir.expanduser() if args.bin_dir else home / 'bin'
     links = [home / root / 'skills' / NAME for root in ('.agents', '.claude')]
     script = SKILL / 'scripts' / 'rtb_design_deps.py'
-    shims = {bindir / 'rtb-design-deps': '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' "$@"\n'}
+    python = 'python' if os.name == 'nt' else 'python3'
+    shims = {bindir / 'rtb-design-deps': '#!/bin/sh\nexec ' + python + ' ' + shlex.quote(str(script)) + ' "$@"\n'}
     if os.name == 'nt':
-        python_cmd = sys.executable.replace('%', '%%')
+        python_cmd = 'python'
         script_cmd = str(script).replace('%', '%%')
         shims[bindir / 'rtb-design-deps.cmd'] = (
             '@echo off\r\nsetlocal\r\n'
@@ -36,13 +47,31 @@ def main():
     if os.path.lexists(bindir) and not bindir.is_dir():
         raise ValueError(f'refusing non-directory shim directory: {bindir}')
     for link in links:
-        is_link = link.is_symlink() or (os.name == 'nt' and link.is_junction())
+        for ancestor in link.parent.parents:
+            if redirected(ancestor):
+                raise ValueError(f'refusing redirected discovery ancestor: {ancestor}')
+        if redirected(link.parent):
+            raise ValueError(f'refusing redirected discovery ancestor: {link.parent}')
+        is_link = link.is_symlink() or (os.name == 'nt' and os.path.lexists(link)
+            and os.lstat(link).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
         if os.path.lexists(link) and (not is_link or link.resolve() != SKILL):
             raise ValueError(f'refusing foreign link or directory: {link}')
+    legacy = set()
     for path, content in shims.items():
         if os.path.lexists(path):
-            if path.is_symlink() or not path.is_file() or path.read_bytes() != content.encode('utf-8'):
-                raise ValueError(f'refusing foreign shim: {path}')
+            data = path.read_bytes() if not path.is_symlink() and path.is_file() else b''
+            try:
+                if path.suffix == '.cmd':
+                    prefix, suffix = content.split('"python"', 1)
+                    interpreter = data.decode('utf-8').removeprefix(prefix).split('"', 2)[1]
+                    old = prefix + '"' + interpreter + '"' + suffix if not any(c in interpreter.replace('%%', '') for c in '%\r\n') else ''
+                else:
+                    interpreter = shlex.split(data.decode('utf-8').split('\nexec ', 1)[1])[0]
+                    old = content.replace('exec ' + python + ' ', 'exec ' + shlex.quote(interpreter) + ' ', 1)
+                if os.path.isabs(interpreter.replace('%%', '%')) and data == old.encode('utf-8') and data != content.encode('utf-8'):
+                    legacy.add(path)
+            except (ValueError, IndexError, UnicodeError): pass
+            if data != content.encode('utf-8') and path not in legacy: raise ValueError(f'refusing foreign shim: {path}')
 
     for link in links:
         print(f'{"remove" if args.uninstall else "link"}: {link}')
@@ -50,7 +79,7 @@ def main():
             continue
         if args.uninstall:
             if os.path.lexists(link):
-                if os.name == 'nt' and link.is_junction():
+                if os.name == 'nt' and not link.is_symlink():
                     os.rmdir(link)
                 else:
                     link.unlink()
@@ -68,9 +97,18 @@ def main():
         if args.uninstall:
             if os.path.lexists(path):
                 path.unlink()
-        elif not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content.encode('utf-8'))
+        else:
+            if not path.exists() or path in legacy:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+                        temporary = Path(file.name)
+                        file.write(content.encode('utf-8'))
+                    if path.suffix != '.cmd': temporary.chmod(0o755)
+                    os.replace(temporary, path)
+                finally:
+                    if temporary is not None and temporary.exists(): temporary.unlink()
             if path.suffix != '.cmd':
                 path.chmod(0o755)
     return 0
