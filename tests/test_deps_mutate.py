@@ -185,7 +185,7 @@ class MutationTests(unittest.TestCase):
             self.assertIn('shared dependency owned by rtb-financial-ui-audit; run: rtb-ui-update update', result.stdout)
             self.assertFalse((home / 'calls').exists())
 
-    def test_update_noop_does_not_advance_commit(self):
+    def test_update_noop_advances_approved_commit(self):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
             (home / '.codex').mkdir()
@@ -199,9 +199,35 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True).returncode, 0)
             env.update(FAKE_HEAD='b' * 40, FAKE_CONTENT_SHA='a' * 40)
             result = reviewed_update(self, home, env, 'b' * 40, '--max-age', '0')
-            self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn('no-op: content unchanged', result.stdout)
-            self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['installed_commit'], 'a' * 40)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertIn('Pre-install review', result.stderr)
+            self.assertNotIn('restored backup', result.stdout)
+            self.assertEqual(json.loads((home / 'state/state.json').read_text())['deps']['base']['installed_commit'], 'b' * 40)
+            check = subprocess.run([sys.executable, str(CLI), 'check', '--json', '--max-age', '0'], env=env, capture_output=True, text=True)
+            self.assertEqual((check.returncode, check.stderr), (0, ''))
+            self.assertNotEqual(json.loads(check.stdout)['dependencies'][0]['update_status'], 'outdated')
+
+    def test_offline_legacy_rollback_never_clones_or_changes_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            (home / '.codex').mkdir()
+            dep = dict(id='base', name='base', skill='base', owner='rtb-financial-ui-design', priority='base', requires_authorization=False, install_method='skills-cli', source='example/repo', reviewed_commit='a' * 40, skill_path='skills/base', trust='official', type='skill', agents=['codex'])
+            mf = home / 'manifest.json'
+            mf.write_text(json.dumps({'self': {'name': 'design'}, 'agent_discovery': {'codex': ['~/.agents/skills']}, 'dependencies': [dep]}))
+            fake = Path(__file__).parent / 'fixtures/fake_staged.py'
+            cmd = lambda kind: '"%s" "%s" %s' % (sys.executable, fake, kind)
+            env = dict(os.environ, RTB_UI_DESIGN_USER_HOME=root, RTB_UI_DESIGN_HOME=str(home / 'state'), RTB_UI_DESIGN_MANIFEST=str(mf), RTB_UI_DESIGN_SKILLS_CMD=cmd('skills'), RTB_UI_DESIGN_GIT_CMD=cmd('git'), RTB_UI_DESIGN_AUDIT_CMD='')
+            self.assertEqual(subprocess.run([sys.executable, str(CLI), 'install'], env=env, capture_output=True).returncode, 0)
+            env['FAKE_HEAD'] = 'b' * 40
+            self.assertEqual(reviewed_update(self, home, env, 'b' * 40, '--max-age', '0').returncode, 0)
+            meta = next((home / 'state/backups/base').glob('*/meta.json'))
+            data = json.loads(meta.read_text())
+            data['copies'][0]['hash'] = 'legacy'
+            meta.write_text(json.dumps(data))
+            before = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p != home / 'state/lock'}
+            result = subprocess.run([sys.executable, str(CLI), 'rollback', 'base', '--to', meta.parent.name, '--offline'], env=env, capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, '', 'rollback failed: legacy backup verification requires network; rerun without --offline\n'))
+            self.assertEqual(before, {str(p.relative_to(home)): p.read_bytes() for p in home.rglob('*') if p.is_file() and p != home / 'state/lock'})
 
     def test_update_rejects_one_unchanged_copy(self):
         from types import SimpleNamespace

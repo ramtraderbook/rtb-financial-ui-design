@@ -169,7 +169,6 @@ def update(manifest, args):
                     continue
                 backup.validate_link_targets(paths)
                 before = dict(record, paths=paths)
-                before_hashes = [core.folder_hash(Path(p)) for p in paths]
                 stamp = backup.create(ident, before, dep['skill'])
                 cmd[cmd.index('<staged checkout>')] = str(repo)
                 backup.validate_link_targets(paths)
@@ -178,8 +177,6 @@ def update(manifest, args):
                 if not result or result.returncode or not all(mutate.verify(Path(p), dep['skill']) for p in paths):
                     raise ValueError('update or verification failed')
                 hashes = [core.folder_hash(Path(p)) for p in paths]
-                if any(after == before for before, after in zip(before_hashes, hashes)):
-                    raise ValueError('no-op: content unchanged')
                 if any(value != staged_hash for value in hashes):
                     raise ValueError('updated copies do not match staged skill')
                 records[ident] = dict(record, paths=paths, installed_hash=staged_hash, installed_commit=candidate, commit=candidate, installed_at=mutate.now())
@@ -242,6 +239,11 @@ def rollback(manifest, args):
     if not record:
         return {'error': 'installation record not found'}, 1
     try:
+        if getattr(args, 'offline', False):
+            meta = core.load(core.STATE / 'backups' / args.id / stamp / 'meta.json', {})
+            if any(not isinstance(item.get('hash'), str) or not item['hash'].startswith('v2:')
+                   for item in meta.get('copies', []) if isinstance(item, dict) and 'key' in item):
+                raise ValueError('legacy backup verification requires network; rerun without --offline')
         current = backup.create(args.id, record, dep['skill'])
         restore_info = {}
         restored = backup.restore(args.id, stamp, manifest, dep['skill'], record.get('paths', []), restore_info)
