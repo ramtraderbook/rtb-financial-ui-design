@@ -161,6 +161,43 @@ class RedirectedAncestorTests(unittest.TestCase):
                     backup.remove(ancestor)
                     original.rename(ancestor)
 
+    def check_parent_segment_restore(self, redirected):
+        from unittest import mock
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.remove, str(CLI.parent))
+        from rtb_design import backup, core
+        step = self.home / 'step'
+        step.mkdir()
+        path = self.home / 'step/../skills/base'
+        path.mkdir(parents=True)
+        content = path / 'content'
+        content.write_text('backup')
+        record = {'paths': [str(path)]}
+        manifest = {'agent_discovery': {'test': [str(self.home / 'skills')]}}
+        with mock.patch.object(core, 'HOME', self.home), mock.patch.object(core, 'STATE', self.home / 'state'):
+            stamp = backup.create('base', record)
+            content.write_text('updated')
+            if redirected:
+                step.rename(self.home / 'original-step')
+                target = self.home / 'target'
+                target.mkdir()
+                self.redirect(step, target)
+                with mock.patch.object(backup.shutil, 'copytree', wraps=backup.shutil.copytree) as copy:
+                    with self.assertRaisesRegex(ValueError, '^invalid backup destination$'):
+                        backup.restore('base', stamp, manifest, 'base', record['paths'])
+                    copy.assert_not_called()
+                self.assertEqual(content.read_text(), 'updated')
+                self.assertTrue(backup.is_link(step))
+            else:
+                self.assertEqual(backup.restore('base', stamp, manifest, 'base', record['paths']), record)
+                self.assertEqual(content.read_text(), 'backup')
+
+    def test_restore_parent_segment_plain_directories(self):
+        self.check_parent_segment_restore(False)
+
+    def test_restore_parent_segment_redirect_rejected(self):
+        self.check_parent_segment_restore(True)
+
     def test_install_rejects_redirected_ancestor(self):
         outside = self.home / 'outside'
         (outside / 'skills').mkdir(parents=True)

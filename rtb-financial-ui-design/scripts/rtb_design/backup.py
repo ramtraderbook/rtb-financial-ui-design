@@ -165,15 +165,22 @@ def restore(ident, stamp, manifest, skill, authorized_paths=None, result_info=No
     meta = core.load(root / 'meta.json', None)
     if not isinstance(meta, dict) or not isinstance(meta.get('copies'), list) or not meta['copies'] or not isinstance(meta.get('record'), dict):
         raise ValueError('invalid backup')
-    allowed = {Path(os.path.abspath(core.expand(directory))) for dirs in manifest['agent_discovery'].values() for directory in dirs}
+    allowed = {os.path.normcase(os.path.abspath(core.expand(directory))) for dirs in manifest['agent_discovery'].values() for directory in dirs}
     paths, keys = set(), set()
     for item in meta['copies']:
         if not isinstance(item, dict) or not isinstance(item.get('path'), str):
             raise ValueError('invalid backup destination')
         path = Path(item['path'])
-        if (not path.is_absolute() or path.name != skill or path.parent not in allowed
-                or ('discovery_root' in item and item['discovery_root'] != str(path.parent))
-                or redirected_root(path.parent)
+        discovery = item.get('discovery_root', str(path.parent))
+        if not isinstance(discovery, str):
+            raise ValueError('invalid backup destination')
+        discovery = Path(discovery)
+        roots = (path.parent, discovery) if is_link(path) else (path, discovery)
+        if any(redirected_root(prefix) for root_path in roots for prefix in (root_path, *root_path.parents)):
+            raise ValueError('invalid backup destination')
+        if (not path.is_absolute() or path.name != skill
+                or os.path.normcase(os.path.abspath(path.parent)) not in allowed
+                or str(discovery) != str(path.parent)
                 or str(path) in paths):
             raise ValueError('invalid backup destination')
         paths.add(str(path))
