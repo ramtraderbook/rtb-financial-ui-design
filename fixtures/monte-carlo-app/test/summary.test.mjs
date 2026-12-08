@@ -48,6 +48,20 @@ test('money and percentage formatting avoids floating point artifacts', async ()
   assert.equal(percentage(1 / 3), '33.3%');
 });
 
+test('loading error alert starts empty and hidden', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<p\s+id="error"\s+role="alert"\s+hidden\s*>\s*<\/p>/);
+});
+
+test('headline and metric values use tabular numerals', async () => {
+  const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  for (const selector of ['.number', '.metrics dd', '.extreme']) {
+    const rule = css.split('}').find(part => part.trimStart().startsWith(`${selector}{`));
+    assert.ok(rule, `missing ${selector} rule`);
+    assert.match(rule, /font-variant-numeric:\s*tabular-nums/);
+  }
+});
+
 test('HTML does not embed computed metric strings', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   for (const value of ['40%', '$100k', '$80k', '$130k', '−$20k', '+$30k']) {

@@ -46,6 +46,7 @@ if (typeof document !== 'undefined') {
     });
     document.getElementById('results').hidden = false;
   } catch {
+    set('error', 'Unable to load the synthetic example data.');
     document.getElementById('error').hidden = false;
   }
 }
