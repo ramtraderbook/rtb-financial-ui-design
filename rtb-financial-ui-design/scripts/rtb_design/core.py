@@ -224,11 +224,12 @@ def inventory(manifest, project=None):
                      (dep.get('verify_method') != 'frontmatter' or verify(Path(p), dep['skill']))]
         else:
             valid = paths
-        incomplete = bool(paths) and not valid
+        incomplete_paths = list(dict.fromkeys(p for p in paths if p not in valid))
+        incomplete = bool(incomplete_paths)
         present = bool(valid)
         baseline = saved.get(dep['id'], {}).get('installed_hash')
         baseline = baseline if isinstance(baseline, str) and re.fullmatch(r'v2:[0-9a-f]{64}', baseline) else None
-        modified = present and baseline and folder_hash(Path(valid[0])) != baseline
+        modified = present and not incomplete and baseline and folder_hash(Path(paths[0])) != baseline
         state = ('incomplete' if incomplete else 'locally-modified' if modified else 'gentle-managed' if present and owner == 'gentle-shell'
                  else 'installed' if present else 'optional-absent' if dep['priority'] == 'optional'
                  else 'shared-audit' if owner == 'rtb-financial-ui-audit' else 'missing')
@@ -236,6 +237,8 @@ def inventory(manifest, project=None):
         record = dict(id=dep['id'], state=state, owner=owner, trust=dep['trust'],
                       agents=matrix, paths=paths, baseline='recorded' if baseline else 'unknown-baseline',
                       installed=entry)
+        if incomplete:
+            record['incomplete_paths'] = incomplete_paths
         if owner == 'gentle-shell':
             record.update(active_path=active, version='.'.join(map(str, store_version(active)[0])) if active else None,
                           stale_copies=max(0, len(stores) - 1))

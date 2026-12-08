@@ -185,6 +185,21 @@ class CoreTests(unittest.TestCase):
             digest = core.folder_hash(skill)
             (state / 'state.json').write_text(json.dumps({'deps': {'financial-ui-patterns': {'installed_hash': digest}}}), encoding='utf-8')
             self.assertEqual(status()['financial-ui-patterns']['state'], 'installed')
+            second = home / '.claude/skills/financial-ui-patterns'
+            second.mkdir(parents=True)
+            original = (skill / 'SKILL.md').read_bytes()
+            (second / 'SKILL.md').write_bytes(original)
+            for broken in (skill, second):
+                for contents in (None, b'---\nname: wrong\n---\n'):
+                    descriptor = broken / 'SKILL.md'
+                    if contents is None:
+                        descriptor.unlink()
+                    else:
+                        descriptor.write_bytes(contents)
+                    entry = status()['financial-ui-patterns']
+                    self.assertEqual(entry['state'], 'incomplete')
+                    self.assertEqual(entry['incomplete_paths'], [str(broken)])
+                    descriptor.write_bytes(original)
             (skill / 'SKILL.md').write_bytes(b'---\nname: financial-ui-patterns\n---\nchanged')
             self.assertEqual(status()['financial-ui-patterns']['state'], 'locally-modified')
 
