@@ -52,3 +52,7 @@ Use `rtb-design-deps check --json --max-age 360` for cached update availability 
 
 ## Limitations
 On Windows with Gentle Shell, native canvas opening, comment receipt and resolution, and handoff from `in_progress` to `implemented` with loopback preview were verified live. A comment-driven visual edit of one artboard, Linux/POSIX (including flock and process-group branches), and real `update` and `rollback` on a live machine remain unverified; update and rollback have only been exercised in tests and isolated homes. Optional tools require authorization. Audit is independent and may be absent; then final audit is reported as unavailable. Never send private financial data to external services without approval.
+
+## License
+
+MIT — see LICENSE.
