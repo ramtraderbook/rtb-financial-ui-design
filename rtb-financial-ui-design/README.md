@@ -119,15 +119,15 @@ See [workflows](references/workflows.md), [Gentle integration](references/gentle
 | `rtb-design-deps check` | Update availability (`--json --max-age 360` for cached checks, `--offline` without network) |
 | `rtb-design-deps doctor` | Diagnoses the local installation |
 | `rtb-design-deps update` | Selectively updates the RTB design ecosystem |
-| `rtb-design-deps rollback` | Restores a previous version when supported |
+| `rtb-design-deps rollback` | Restores a previous version when supported; restores immediately, and `--dry-run` previews without changing anything |
 
 `rtb-design-deps` manages only this skill's three dependencies: `financial-ui-patterns`, `financial-ui-styles` and `dashboard-design`. Shared dependencies belong to `rtb-financial-ui-audit` and its `rtb-ui-update`; Gentle Shell tools are managed by Gentle Shell and are report-only here. Never run a blanket skills update across the machine. See [maintenance](references/maintenance.md) and the [external catalog](references/external-tools.md).
 
 ## Limitations
 
-Verified live on Windows with Gentle Shell: canvas opening, comment receipt and resolution, a comment-driven edit of one artboard, and the implementation handoff from `in_progress` to `implemented`.
+Verified live on Windows with Gentle Shell: canvas opening, comment receipt and resolution, a comment-driven edit of one artboard, the implementation handoff from `in_progress` to `implemented`, and real `update`, `rollback` and reinstall of a managed dependency — the pre-install diff was reviewed, the approved update installed it, rollback restored the previous local snapshot and reported outdated, and re-running the approved update reinstalled it with `check` reporting up to date and no missing files.
 
-Not verified: runtime on Linux and macOS, and real `update` and `rollback` operations on a live machine — those have only been exercised in tests and isolated homes.
+Not verified: runtime on Linux and macOS.
 
 There is no automatic installer for the skill itself; installation is the clone plus the two links above. Optional tools require authorization, and private financial data is never sent to external services without approval.
 

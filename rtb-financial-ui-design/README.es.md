@@ -119,15 +119,15 @@ Ver [flujos de trabajo](references/workflows.md), [integración con Gentle](refe
 | `rtb-design-deps check` | Disponibilidad de actualizaciones (`--json --max-age 360` para consultas en caché, `--offline` sin red) |
 | `rtb-design-deps doctor` | Diagnostica la instalación local |
 | `rtb-design-deps update` | Actualiza de forma selectiva el ecosistema de diseño RTB |
-| `rtb-design-deps rollback` | Restaura una versión anterior cuando está soportado |
+| `rtb-design-deps rollback` | Restaura una versión anterior cuando está soportado; restaura de inmediato y `--dry-run` muestra la vista previa sin cambiar nada |
 
 `rtb-design-deps` administra solo las tres dependencias de esta skill: `financial-ui-patterns`, `financial-ui-styles` y `dashboard-design`. Las dependencias compartidas pertenecen a `rtb-financial-ui-audit` y su `rtb-ui-update`; las herramientas de Gentle Shell las administra Gentle Shell y aquí solo se informan. Nunca ejecutar una actualización masiva de skills en toda la máquina. Ver [mantenimiento](references/maintenance.md) y el [catálogo externo](references/external-tools.md).
 
 ## Limitaciones
 
-Verificado en vivo en Windows con Gentle Shell: apertura del canvas, recepción y resolución de comentarios, edición de un artboard a partir de un comentario y el handoff de implementación de `in_progress` a `implemented`.
+Verificado en vivo en Windows con Gentle Shell: apertura del canvas, recepción y resolución de comentarios, edición de un artboard a partir de un comentario, el handoff de implementación de `in_progress` a `implemented` y las operaciones reales de `update`, `rollback` y reinstalación de una dependencia administrada — se revisó el diff previo a la instalación, la actualización aprobada la instaló, rollback restauró la instantánea local anterior e informó que estaba desactualizada, y al repetir la actualización aprobada se reinstaló con `check` informando que estaba al día y sin archivos faltantes.
 
-No verificado: la ejecución en Linux y macOS, ni las operaciones reales de `update` y `rollback` en una máquina en uso — solo se ejercitaron en tests y en entornos aislados.
+No verificado: la ejecución en Linux y macOS.
 
 No hay instalador automático para la skill: la instalación es el clonado más los dos enlaces anteriores. Las herramientas opcionales requieren autorización y los datos financieros privados nunca se envían a servicios externos sin aprobación.
 
